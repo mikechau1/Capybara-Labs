@@ -63,6 +63,7 @@ from app.shared.answer_text import (
     segments,
     to_markdown,
     to_plain,
+    visible,
 )
 
 log = logging.getLogger(__name__)
@@ -71,6 +72,7 @@ NOTHING_FOUND = "I couldn't find anything you have access to that answers this q
 SNIPPET_CHARS = 240  # longest snippet shown under a source in the sources panel
 MAX_ANSWER_CHARS = 20_000  # far more than any real answer; a longer one is a runaway model
 MAX_LOGGED = 20  # invalid markers logged per answer
+MAX_LOGGED_CHARS = 20  # of each one
 
 _NUMBER = re.compile(r"\d{1,6}")
 _RANGE = re.compile(r"(\d{1,6})\s*(?:[-–—−~〜]+|to|bis)\s*(\d{1,6})", re.IGNORECASE)
@@ -104,12 +106,15 @@ def answer_from_chunks(
         raise LLMBadOutput("the model's answer was too long")
 
     pieces, order, invalid = check_citations(clean(raw), len(chunks))
-    if not to_plain(p for p in pieces if not isinstance(p, Cite)).strip():
+    if not visible(to_plain(p for p in pieces if not isinstance(p, Cite))):
         raise LLMBadOutput("the model's answer was empty")
     if invalid:
         log.warning(
             "removed citations of sources that were not sent",
-            extra={"invalid_citations": invalid[:MAX_LOGGED], "sources_sent": len(chunks)},
+            extra={
+                "invalid_citations": [item[:MAX_LOGGED_CHARS] for item in invalid[:MAX_LOGGED]],
+                "sources_sent": len(chunks),
+            },
         )
     cited = [chunks[number - 1] for number in order]
     if not cited:
@@ -117,11 +122,11 @@ def answer_from_chunks(
     sources = [
         Source(
             number=number,
-            title=chunk.document_title,
+            title=" ".join(clean(chunk.document_title).split()),
             department=chunk.department,
             source_type=chunk.source_type,
             link=chunk.link,
-            snippet=snippet(chunk.text),
+            snippet=snippet(clean(chunk.text)),
         )
         for number, chunk in enumerate(cited, start=1)
     ]

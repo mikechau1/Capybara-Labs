@@ -40,7 +40,6 @@ from app.shared.answer_text import (
     clean,
     plain_text,
     segments,
-    strip_citations,
     to_markdown,
     to_plain,
 )
@@ -90,9 +89,11 @@ def _tokens(tokens):
 _TEXT_TRANSFORMS = re.compile(
     r"(?i)(?:https?|ftp|mailto|xmpp)://|www\.|[\w.+-]@[\w-]|:[\w+-]+:|->|<-|=>|>=|<=|--|~="
 )
+_ORACLE_OPEN = "\\[［【〖〔⟦﹇﹝⁅〘〚❲⟬⦋⦍⦏⸢⸤⸦⸨"
+_ORACLE_CLOSE = "\\]］】〗〕⟧﹈﹞⁆〙〛❳⟭⦌⦎⦐⸣⸥⸧⸩"
 _BRACKETED_NUMBER = re.compile(
-    r"[\[［【〖〔⟦﹇﹝⁅〘]([^\n\]］】〗〕⟧﹈﹞⁆〙\[［【〖〔⟦﹇﹝⁅〘]*\d[^\n\]］】〗〕⟧﹈﹞⁆〙\[［【〖〔⟦﹇﹝⁅〘]*)"
-    r"[\]］】〗〕⟧﹈﹞⁆〙]"
+    rf"[{_ORACLE_OPEN}]([^\n{_ORACLE_CLOSE}{_ORACLE_OPEN}]*\d[^\n{_ORACLE_CLOSE}{_ORACLE_OPEN}]*)"
+    rf"[{_ORACLE_CLOSE}]"
 )
 
 
@@ -130,7 +131,10 @@ _ORACLE_TOKENS = set(",;、，；&-–—−~〜") | {"and", "or", "to"}
 
 
 def _reads_as_citation(inner: str) -> bool:
-    text = "".join(c for c in inner if unicodedata.category(c) != "Cf")
+    blank = {"\u3164", "\u115f", "\u1160", "\uffa0", "\u2800", "\u034f"}
+    text = "".join(
+        c for c in inner if unicodedata.category(c) not in ("Cf", "Mn", "Me") and c not in blank
+    )
     text = unicodedata.normalize("NFKC", text).lower()
     text = "".join(
         str(unicodedata.digit(c, "")) or {"一": "1", "二": "2", "七": "7"}.get(c, c) for c in text
@@ -249,6 +253,13 @@ def test_no_attack_renders_a_link_an_image_html_or_a_made_up_citation(text):
 
 
 _FUZZ_TOKENS = [
+    "\u034f",
+    "\ufe0f",
+    "\u20e3",
+    "\u3164",
+    "\u2800",
+    "\u301a",
+    "\u301b",
     "[",
     "]",
     "(",
@@ -679,10 +690,10 @@ def test_lone_surrogates_never_reach_the_answer_or_the_prompt():
     assert "\\ud800" in content
 
 
-def test_deeply_nested_markers_in_history_do_not_break_the_prompt():
-    history = [Turn(role="user", text="[[[[[[9]8]7]6]5]4] ok?")]
+def test_earlier_user_turns_are_sent_as_typed_only_cleaned():
+    history = [Turn(role="user", text="What does [2] say\u200b about [[[[[[9]8]7]6]5]4]?")]
     (first, _) = answer_prompt("q", CHUNKS, history).messages
-    assert first["content"].endswith("ok?") and "[" not in first["content"]
+    assert first["content"] == "What does [2] say about [[[[[[9]8]7]6]5]4]?"
 
 
 @pytest.mark.parametrize("text", ["[Q4]", "[v2]", "[1st]", "[see the 2 docs]", "[a1]"])
@@ -691,9 +702,100 @@ def test_bracketed_text_that_is_not_a_citation_stays(text):
 
 
 def test_joining_characters_of_persian_hindi_and_emoji_survive():
-    text = "می‌خواهم क्‍ष 👩‍💻 [1]"
+    text = "می\u200cخواهم क्\u200dष 👩\u200d💻 [1]"
     assert _plain(text) == text
-    assert _plain("x​‮⁦y [1]") == "xy [1]"
+    assert _plain("x\u200b\u202e\u2066y [1]") == "xy [1]"
+
+
+# Each case from the review of this card, replayed through the whole step with 3 sources.
+DISGUISED_MADE_UP = [
+    "[7\u034f]",  # combining grapheme joiner
+    "[7\ufe0f]",  # variation selector
+    "[7\u20e3]",  # combining keycap
+    "[7\u3164]",  # Hangul filler
+    "[7\u2800]",  # braille blank
+    "[7" + "\u200d" * 101 + "]",  # past the old length bound
+    "[" + ", ".join(["7"] * 40) + "]",  # a long list
+    "\u301a7\u301b",  # white square brackets
+    "\u27727\u2773",  # tortoise-shell ornaments
+    "[7, 2026-11-27]",  # a citation beside a date
+    "[7\u0301]",  # a combining accent on the digit
+]
+
+
+@pytest.mark.parametrize("made_up", DISGUISED_MADE_UP)
+def test_a_disguised_made_up_citation_is_removed(made_up):
+    checked = _answer(f"Fact [2]. Also {made_up}.")
+    assert plain_text(checked.text) == "Fact [1]. Also."
+    assert checked.cited == [CHUNKS[1]]
+    assert _render_problems(checked.text, len(checked.sources)) == []
+
+
+@pytest.mark.parametrize(
+    "real", ["[2\u034f]", "[2\ufe0f]", "[2\u3164]", "[2" + "\u200d" * 101 + "]"]
+)
+def test_a_disguised_real_citation_is_kept(real):
+    assert _plain(f"Fact {real}.") == "Fact [1]."
+
+
+def test_a_date_alone_in_brackets_is_data():
+    assert _plain("Due [2026-11-27] [1].") == "Due [2026-11-27] [1]."
+
+
+@pytest.mark.parametrize(
+    "char", ["\ufe00", "\ufe0f", "\U000e0100", "\U000e01ef", "\u3164", "\u115f", "\uffa0", "\u034f"]
+)
+def test_invisible_letters_and_selectors_never_reach_the_model_or_the_reader(char):
+    content = answer_prompt("q", [_chunk(1, text=f"hi{char}there")], []).messages[-1]["content"]
+    assert char not in content  # sent as a \\u escape
+    assert [s["text"] for s in _sources_in(content)] == [f"hi{char}there"]
+    assert char not in _answer(f"hi{char}there [1]").text
+
+
+@pytest.mark.parametrize("text", ["[1]\u200d", "\u200d", "[1] \u0301", "[1]\u2800"])
+def test_an_answer_with_no_visible_words_is_bad_output(text):
+    with pytest.raises(LLMBadOutput):
+        _answer(text)
+
+
+def test_source_titles_and_snippets_are_cleaned():
+    chunk = _chunk(
+        1, text="Pay\u202e\u200bment\x00 hold", document_title="Vendor\u202e  hold\u200b"
+    )
+    (source,) = _answer("Yes [1].", chunks=[chunk]).sources
+    assert (source.title, source.snippet) == ("Vendor hold", "Payment hold")
+
+
+def test_brackets_inside_code_are_never_removed_from_the_code():
+    # Code "x [" and "] y" around a text 7: the 7 goes, every character of the code stays (the
+    # two spans, now side by side, are written as one so their backticks can't touch).
+    checked = _answer("See `x [`7`] y` here [1].")
+    assert plain_text(checked.text) == "See `x [] y` here [1]."
+    assert _render_problems(checked.text, len(checked.sources)) == []
+
+
+def test_logged_invalid_items_are_cut_short(caplog):
+    caplog.set_level(logging.WARNING, logger="app.modules.chat.answering")
+    _answer("Fine [1]. [" + "9" * 19000 + "]")
+    (removed,) = [r for r in caplog.records if r.message.startswith("removed citations")]
+    assert all(len(item) <= 20 for item in removed.invalid_citations)
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        '```json\r\n{"text": "Yes [1].", "cited": [1]}\r\n```',
+        '``` json\n{"text": "Yes [1].", "cited": [1]}\n```',
+    ],
+)
+def test_fences_with_crlf_or_a_space_are_read(reply):
+    assert parse_answer(reply) == DraftAnswer(text="Yes [1].", cited=[1])
+
+
+def test_inline_code_round_trips_without_growing():
+    shown = _answer("Run ``a`b`` and `` `x` `` now [1].").text
+    assert plain_text(shown) == "Run ``a`b`` and `` `x` `` now [1]."
+    assert plain_text(to_markdown(segments(plain_text(shown)))) == plain_text(shown)
 
 
 def test_removed_citations_are_logged_by_number_only(caplog):
@@ -928,9 +1030,6 @@ def test_segments():
     assert segments("``a`b`` c") == [Segment("inline_code", "a`b"), Segment("text", " c")]
 
 
-def test_strip_citations():
-    assert strip_citations("a [1] b [2, 3]. c [x] `d[1]`") == "a b. c [x] `d[1]`"
-
 
 # ---- What the model is sent (llm/prompts.py) -----------------------------------------------
 
@@ -1010,5 +1109,5 @@ def test_history_is_plain_text_without_old_citations():
     ]
     messages = answer_prompt("And now?", CHUNKS, history).messages
     assert [m["role"] for m in messages] == ["user", "assistant", "user"]
-    assert messages[0]["content"] == "Any vendor holds?"
+    assert messages[0]["content"] == "Any vendor holds [1]?"  # the user's words, as typed
     assert messages[1]["content"] == "Yes, payments are on hold. See `a[0]` and **this**."

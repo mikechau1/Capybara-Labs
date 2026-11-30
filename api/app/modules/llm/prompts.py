@@ -21,9 +21,10 @@ only real sources are cited and nothing in the answer is live, and the model has
 Only what the model needs is sent per chunk: its number, title, department, source type and
 text. Not its link, id or sensitivity.
 
-History is sent as plain text without [n] markers: those numbers pointed at an earlier
-answer's sources, not this one's, and a model would happily reuse them. Assistant turns hold
-the stored answer (the markdown `CheckedAnswer.text`), which is turned back into plain text.
+History is sent as plain text. Assistant turns hold the stored answer (the markdown
+`CheckedAnswer.text`), sent without its [n] markers: those pointed at that answer's sources,
+not this one's, and a model would happily reuse them. User turns are sent as typed, only
+cleaned: "What does [2] say?" needs its [2].
 
 This module builds text only; it never talks to a provider.
 """
@@ -33,7 +34,7 @@ from dataclasses import dataclass, field
 
 from app.modules.llm.base import Turn
 from app.modules.retrieval.gateway import RetrievedChunk
-from app.shared.answer_text import hidden, plain_text, strip_citations
+from app.shared.answer_text import clean, hidden, plain_text
 
 ANSWER_RULES = """\
 You answer questions for employees of one company, using only the sources you are given.
@@ -104,7 +105,7 @@ def answer_prompt(question: str, chunks: list[RetrievedChunk], history: list[Tur
             "role": turn.role,
             "content": plain_text(turn.text, citations=False)
             if turn.role == "assistant"
-            else strip_citations(turn.text),
+            else clean(turn.text),
         }
         for turn in history
     ]

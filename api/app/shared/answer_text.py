@@ -79,20 +79,31 @@ MAX_PASSES = 5
 WORD_JOINER = "\u2060"
 _LINE_BREAKS = "\r\x0b\x0c\x85\u2028\u2029"
 _KEPT_FORMAT_CHARACTERS = {"\u200c", "\u200d"}  # ZWNJ, ZWJ: needed by Persian, Hindi, emoji
+# Not format characters to Unicode, but invisible all the same: variation selectors (a known
+# way to hide text: VS1-VS256), the combining grapheme joiner, Mongolian free variation
+# selectors and the Hangul fillers.
+_INVISIBLE = frozenset(
+    [chr(c) for c in range(0xFE00, 0xFE10)]
+    + [chr(c) for c in range(0xE0100, 0xE01F0)]
+    + list("\u034f\u180b\u180c\u180d\u180f\u115f\u1160\u3164\uffa0")
+)
+# Ignored inside a citation marker as well: they show nothing on their own after a digit.
+_BLANK_IN_MARKERS = frozenset("\u2800\u20e3")  # braille blank, combining keycap
 _FENCE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)")
 _BACKTICKS = re.compile(r"`+")
 _INFO = re.compile(r"[A-Za-z0-9_+.#-]{1,30}")  # a code block language worth keeping
 _PUNCTUATION = frozenset(string.punctuation)
 _SPACES = re.compile(r"[ \t]+")
 
-_OPEN = "[［【〖〔⟦﹇﹝⁅〘"
-_CLOSE = "]］】〗〕⟧﹈﹞⁆〙"
+_OPEN = "[［【〖〔⟦﹇﹝⁅〘〚❲⟬⦋⦍⦏⸢⸤⸦⸨"
+_CLOSE = "]］】〗〕⟧﹈﹞⁆〙〛❳⟭⦌⦎⦐⸣⸥⸧⸩"
 _BRACKETS = "".join(re.escape(c) for c in _OPEN + _CLOSE)
-# A marker candidate: one bracket pair around at most 100 characters on one line (spaces are
-# collapsed first), or around a number of any length. Bounded, so matching stays linear.
+# A marker candidate: one bracket pair around anything on one line that holds no other
+# bracket. A match can only start at an opening bracket and stops at the next bracket or line
+# end, so matching stays linear however long the text is.
 MARKER = re.compile(
     rf"\\?[{''.join(re.escape(c) for c in _OPEN)}]"
-    rf"(?P<inner>[^{_BRACKETS}\n]{{0,100}}|\ ?\d+\ ?\\?)"
+    rf"(?P<inner>[^{_BRACKETS}\n]*)"
     rf"[{''.join(re.escape(c) for c in _CLOSE)}]"
 )
 # Words for "source" a citation may start with, in the languages the model may answer in.
@@ -117,8 +128,11 @@ _INDEXED = re.compile(r"[\w)\]]\x03")  # code ending in a name or a bracket, rig
 
 def hidden(char: str) -> bool:
     """Whether `char` is invisible or a control character with no place in an answer: format
-    characters (zero-width, bidi controls, tag characters) other than ZWNJ and ZWJ, private-use
-    characters, lone surrogates, and control characters other than tab and newline."""
+    characters (zero-width, bidi controls, tag characters) other than ZWNJ and ZWJ, variation
+    selectors, Hangul fillers and the like (`_INVISIBLE`), private-use characters, lone
+    surrogates, and control characters other than tab and newline."""
+    if char in _INVISIBLE:
+        return True
     category = unicodedata.category(char)
     if category == "Cf":
         return char not in _KEPT_FORMAT_CHARACTERS
@@ -131,6 +145,18 @@ def clean(text: str) -> str:
     text = text.replace("\r\n", "\n")
     return "".join(
         "\n" if c in _LINE_BREAKS else c for c in text if not hidden(c) or c in _LINE_BREAKS
+    )
+
+
+def visible(text: str) -> bool:
+    """Whether `text` has a character a reader can see: not a space, not `hidden`, not a format
+    character, not a combining mark on its own, not a braille blank."""
+    return any(
+        not c.isspace()
+        and not hidden(c)
+        and unicodedata.category(c) not in ("Cf", "Mn", "Me")
+        and c not in _BLANK_IN_MARKERS
+        for c in text
     )
 
 
@@ -174,7 +200,15 @@ def citation_items(inner: str) -> list[str] | None:
     decorations ^ # † \\ at the start, and before a "\\" or a †word at the end, it holds a number
     and nothing but numbers, list separators (, ; & 、 and or ...), dashes and "to". Digits may
     be any script's, superscript, circled or CJK numerals; format characters are ignored."""
-    text = "".join(c for c in inner if unicodedata.category(c) != "Cf")
+    # Ignored: format characters, combining marks (keycap, grapheme joiner, variation
+    # selectors, accents), Hangul fillers and braille blanks, so "[7" + any of them + "]" is [7].
+    text = "".join(
+        c
+        for c in inner
+        if unicodedata.category(c) not in ("Cf", "Mn", "Me")
+        and c not in _INVISIBLE
+        and c not in _BLANK_IN_MARKERS
+    )
     text = unicodedata.normalize("NFKC", text).translate(_CJK_DIGITS)
     text = "".join(
         str(unicodedata.digit(c))
@@ -214,9 +248,10 @@ def citation_items(inner: str) -> list[str] | None:
             item += "-"  # a dash or "to": a range, or a malformed item ("-1", "3-")
     items.append(item)
     items = [i for i in items if i]
-    if any(_DATA.fullmatch(i) for i in items):
-        return None
-    return items
+    data = [i for i in items if _DATA.fullmatch(i)]
+    if data and len(data) == len(items):
+        return None  # only dates or phone numbers: data, shown as written
+    return items  # a data item beside citations ([7, 2026-11-27]) is refused with the rest
 
 
 def rewrite_citations(text: str, resolve: Callable[[list[str]], list[int]]) -> list[Piece]:
@@ -268,7 +303,7 @@ def _rewrite_once(
         before = text[pos : match.start()]
         new = "".join(f"\x00{n}\x01" for n in numbers[len(checked) :])
         if across_code:
-            kept = inner.removesuffix("\\")  # only the brackets go: "[`7`]" -> "`7`"
+            kept = _outside_code_removed(text, match)
         else:
             kept = "".join(f"\x00{n}\x01" for n in checked) + new
         out.append(before if kept else before.rstrip(" "))  # a marker that leaves nothing
@@ -276,6 +311,37 @@ def _rewrite_once(
         pos = match.end()
     out.append(text[pos:])
     return "".join(out), found
+
+
+def _outside_code_removed(line: str, match: re.Match[str]) -> str:
+    """A bracket pair that reads as a citation only with code inside it, made harmless without
+    touching the code: its brackets go where they are outside code ("[`7`]" -> "`7`"); if one
+    is inside code (`x [`7`] y`), the text between them goes instead."""
+    in_code = line.rfind(_CODE_START, 0, match.start()) > line.rfind(_CODE_END, 0, match.start())
+    marker = match.group()
+    first = 1 if marker.startswith("\\") else 0
+    parts: list[tuple[str, bool]] = []  # (character, inside code)
+    for char in marker:
+        if char == _CODE_START:
+            in_code = True
+        elif char == _CODE_END:
+            in_code = False
+        parts.append((char, in_code or char in (_CODE_START, _CODE_END)))
+    brackets = {first, len(marker) - 1}
+    if marker[-2:-1] == "\\" and not parts[-2][1]:
+        brackets.add(len(marker) - 2)  # the escape of an escaped closing bracket goes with it
+    stuck = parts[first][1] or parts[-1][1]  # a bracket that belongs to code
+    kept = []
+    for i, (char, code) in enumerate(parts):
+        if code:
+            kept.append(char)  # code, and where it starts and ends, is never touched
+        elif i in brackets or i < first:
+            continue  # the bracket (or its escape) outside code goes
+        elif stuck and not char.isspace():
+            continue  # the citation-looking text between code brackets goes
+        else:
+            kept.append(char)
+    return "".join(kept)
 
 
 def drop_citations_across_code(pieces: list[Piece]) -> list[Piece]:
@@ -393,7 +459,10 @@ def _inline(text: str) -> list[Segment]:
         close = next_same[r]
         if start > pos:
             result.append(Segment("text", text[pos:start]))
-        result.append(Segment("inline_code", text[end : runs[close][0]]))
+        code = text[end : runs[close][0]]
+        if len(code) >= 2 and code[0] == code[-1] == " " and code.strip():
+            code = code[1:-1]  # one padding space each side, as a renderer strips it
+        result.append(Segment("inline_code", code))
         pos = runs[close][1]
         r = close + 1
     if pos < len(text):
@@ -566,17 +635,3 @@ def to_plain(pieces: Iterable[Piece]) -> str:
             before = "" if not out or out[-1].endswith("\n") else "\n"
             out.append(f"{before}{fence}{piece.info}\n{piece.text}\n{fence}\n")
     return "".join(out).strip("\n")
-
-
-def strip_citations(text: str) -> str:
-    """`text` (plain) without its citation markers, and the spaces before them; code kept."""
-    pieces: list[Piece] = []
-    for segment in segments(clean(text)):
-        if segment.kind != "text":
-            pieces.append(segment)
-            continue
-        try:
-            pieces += rewrite_citations(segment.text, lambda items: [])
-        except TooNested:
-            pieces.append(Segment("text", re.sub(f"[{_BRACKETS}]", "", segment.text)))
-    return to_plain(pieces)

@@ -132,7 +132,9 @@ def parse_plan(raw: str | dict[str, Any], pool_names: Iterable[str] | None = Non
     return plan
 
 
-_JSON_FENCE = re.compile(r"```(?:json)?[ \t]*\n(.*)\n[ \t]*```", re.DOTALL | re.IGNORECASE)
+_JSON_FENCE = re.compile(
+    r"```[ \t]*(?:json)?[ \t]*\r?\n(.*)\r?\n[ \t]*```", re.DOTALL | re.IGNORECASE
+)
 
 
 def parse_answer(raw: str | dict[str, Any]) -> DraftAnswer:
