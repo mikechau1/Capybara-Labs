@@ -65,9 +65,10 @@ class StubLLM:
         """One sub-query per department the question names and source type it names there.
         "Finance tickets?" -> finance/tickets; "finance docs and tickets" -> one query each;
         "engineering and finance" -> one query per department, every source type; a source
-        type only -> that type everywhere. A department that has none of the named types is
-        left out, never searched over types the question didn't name; if that leaves nothing,
-        or nothing is named, one query over the whole scope. At most three. Never picks a
+        type only -> that type everywhere; nothing named -> one query over the whole scope. A
+        department that has none of the named types is left out, never searched over types
+        the question didn't name; if that leaves no query at all, LLMBadOutput (the planner,
+        M3-03, then falls back). At most three queries: further ones are dropped. Never picks a
         metric."""
         self._record(
             "plan", question=question, pool_descriptions=pool_descriptions, metrics=metrics
@@ -94,6 +95,11 @@ class StubLLM:
                     )
         if not named_departments:
             queries += [SubQuery(query=question, source_type=t) for t in named_types]
+        if named_departments and not queries:
+            # The question names departments and kinds of source that no pool combines
+            # ("engineering discord" with no engineering Discord): searching anything else would
+            # search pools it never named. What a model's unusable plan would become.
+            raise LLMBadOutput("the model's plan named a pool it was not given")
         if not queries:
             queries.append(SubQuery(query=question))
         return Plan(sub_queries=queries[:MAX_SUB_QUERIES])

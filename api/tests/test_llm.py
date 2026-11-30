@@ -205,9 +205,10 @@ def test_the_longest_timeout_still_fits_the_ui():
 def test_the_stub_never_searches_types_the_question_did_not_name():
     pools = _pools("engineering", "finance")
     pools = {k: v for k, v in pools.items() if k != "engineering/discord"}
-    # Engineering has no Discord pool: it is not searched over its other types instead.
-    plan = StubLLM().plan("Engineering discord threads about the outage", pools, {})
-    assert _targets(plan) == [(None, None)]
+    # Engineering has no Discord pool: neither its other types nor other departments are
+    # searched instead; the plan is unusable, as a model's would be.
+    with pytest.raises(LLMBadOutput):
+        StubLLM().plan("Engineering discord threads about the outage", pools, {})
     plan = StubLLM().plan("Engineering and finance discord threads", pools, {})
     assert _targets(plan) == [("finance", "discord")]
 
@@ -546,9 +547,17 @@ def _qualified(func: ast.expr, modules: dict[str, str], functions: dict[str, str
     while isinstance(func, ast.Attribute):
         parts.append(func.attr)
         func = func.value
-    if not isinstance(func, ast.Name) or func.id not in modules:
+    if not isinstance(func, ast.Name):
         return ""
-    return ".".join([modules[func.id], *reversed(parts)])
+    if func.id in modules:
+        base = modules[func.id]
+    elif func.id in functions:  # from importlib import util; util.find_spec(...)
+        base = functions[func.id]
+    elif func.id in _BUILTINS:  # __builtins__.exec(...), builtins.exec without an import
+        base = "builtins"
+    else:
+        return ""
+    return ".".join([base, *reversed(parts)])
 
 
 def _loads_modules(qualified: str) -> bool:
@@ -684,6 +693,9 @@ def provider_imports(source: str, settings_file: bool = False) -> list[str]:
         "import importlib as il\nil.import_module(name)",
         "import importlib.util\nimportlib.util.find_spec(name)",
         "from runpy import run_module as go\ngo(name)",
+        "from importlib import util\nutil.find_spec(name)",
+        "__builtins__.exec(code)",
+        "__builtins__.__import__(name)",
         "from agents import Agent",
         "httpx.post(settings.llm_base_url, json=body)",
         "key = os.environ['LLM_API_KEY']",
@@ -744,9 +756,11 @@ def _sources_outside_llm() -> list[Path]:
 
 
 def test_the_settings_file_is_scanned_except_for_its_llm_settings():
-    source = "llm_api_key: str = ''\nimport openai"
+    source = "x = settings.llm_api_key\nKEY = 'LLM_API_KEY'\nimport openai"
     assert provider_imports(source, settings_file=True) == ["openai"]
-    assert "LLM connection setting llm_api_key" not in provider_imports(source, settings_file=True)
+    elsewhere = provider_imports(source)
+    assert "LLM connection setting llm_api_key" in elsewhere
+    assert "LLM connection setting LLM_API_KEY" in elsewhere
 
 
 def test_folders_are_skipped_by_their_place_in_the_repo_not_on_disk(tmp_path):
