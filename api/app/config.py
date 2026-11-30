@@ -3,7 +3,7 @@
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import field_validator, model_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -19,6 +19,9 @@ class Settings(BaseSettings):
     oidc_jwks_url: str = ""  # where the API fetches Keycloak's signing keys
     database_url: str = ""
     llm_provider: Literal["stub"] = "stub"  # card M3-02 adds the real provider
+    # Per request to the provider. One question makes two calls, each retried once (card M3-01).
+    # At most 14: the worst case is 4 x timeout + 1 s, which must stay under the UI's 60 s.
+    llm_timeout_seconds: float = Field(default=8.0, gt=0, le=14, allow_inf_nan=False)
 
     @field_validator("log_level", mode="before")
     @classmethod
