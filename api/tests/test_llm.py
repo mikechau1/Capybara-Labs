@@ -77,7 +77,7 @@ def test_split_pool_key_refuses_malformed_names(bad):
     [
         ("Any open finance tickets about vendors?", [("finance", "tickets")]),
         ("What does finance say?", [("finance", None)]),
-        ("Finance docs and tickets about payroll", [("finance", None)]),  # two types named
+        ("Finance docs and tickets about payroll", [("finance", "docs"), ("finance", "tickets")]),
         ("Compare engineering and finance budgets", [("engineering", None), ("finance", None)]),
         ("Show me open tickets", [(None, "tickets")]),
         ("Why is the deploy slow?", [(None, None)]),
@@ -198,13 +198,36 @@ def test_shape_of_the_pipeline_on_the_stub():
 # Provider selection, settings and retries
 
 
+def test_the_longest_timeout_still_fits_the_ui():
+    assert Settings(llm_timeout_seconds=14).llm_timeout_seconds == 14
+
+
+def test_the_stub_never_searches_types_the_question_did_not_name():
+    pools = _pools("engineering", "finance")
+    pools = {k: v for k, v in pools.items() if k != "engineering/discord"}
+    # Engineering has no Discord pool: it is not searched over its other types instead.
+    plan = StubLLM().plan("Engineering discord threads about the outage", pools, {})
+    assert _targets(plan) == [(None, None)]
+    plan = StubLLM().plan("Engineering and finance discord threads", pools, {})
+    assert _targets(plan) == [("finance", "discord")]
+
+
 def test_get_llm_wraps_the_configured_provider():
     llm = get_llm(Settings(llm_provider="stub"))
     assert isinstance(llm, RetryingLLM)
     assert isinstance(llm.inner, StubLLM)
 
 
-@pytest.mark.parametrize("fields", [{"llm_provider": "gpt-9"}, {"llm_timeout_seconds": 0}])
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"llm_provider": "gpt-9"},
+        {"llm_timeout_seconds": 0},
+        {"llm_timeout_seconds": 14.5},  # 4 x timeout + 1 would pass the UI's 60 s
+        {"llm_timeout_seconds": float("inf")},
+        {"llm_timeout_seconds": float("nan")},
+    ],
+)
 def test_bad_llm_settings_are_rejected(fields):
     with pytest.raises(ValueError):
         Settings(**fields)
@@ -490,8 +513,49 @@ def _first_argument(call: ast.Call) -> ast.expr | None:
     return next((k.value for k in call.keywords if k.arg in {"name", "fullname"}), None)
 
 
-def _loads_modules(name: str) -> bool:
-    return name in _DYNAMIC_IMPORTS or name.endswith("import_module")
+_LOADER_MODULES = {"importlib", "importlib.util", "pkgutil", "pydoc", "runpy"}
+_BUILTINS = {"builtins", "__builtins__"}
+
+
+def _aliases(tree: ast.AST) -> tuple[dict[str, str], dict[str, str]]:
+    """What names refer to in this file: {local name: module} for `import x [as y]`, and
+    {local name: "module.function"} for `from x import f [as g]`."""
+    modules: dict[str, str] = {}
+    functions: dict[str, str] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.asname:
+                    modules[alias.asname] = alias.name
+                else:  # import importlib.util binds "importlib"
+                    modules.setdefault(alias.name.split(".")[0], alias.name.split(".")[0])
+        elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
+            for alias in node.names:
+                functions[alias.asname or alias.name] = f"{node.module}.{alias.name}"
+    return modules, functions
+
+
+def _qualified(func: ast.expr, modules: dict[str, str], functions: dict[str, str]) -> str:
+    """The dotted name a call goes to, resolved through this file's imports ("importlib.
+    import_module", "builtins.exec"), or "" when it is a method of something else."""
+    if isinstance(func, ast.Name):
+        if func.id in functions:
+            return functions[func.id]
+        return f"builtins.{func.id}"  # a bare name: a builtin, unless shadowed
+    parts = []
+    while isinstance(func, ast.Attribute):
+        parts.append(func.attr)
+        func = func.value
+    if not isinstance(func, ast.Name) or func.id not in modules:
+        return ""
+    return ".".join([modules[func.id], *reversed(parts)])
+
+
+def _loads_modules(qualified: str) -> bool:
+    module, _, name = qualified.rpartition(".")
+    if module in _BUILTINS:
+        return name == "__import__"
+    return module in _LOADER_MODULES and (name in _DYNAMIC_IMPORTS or name == "import_module")
 
 
 def _fromlist(call: ast.Call) -> list[str]:
@@ -505,15 +569,22 @@ def _fromlist(call: ast.Call) -> list[str]:
     return []
 
 
-def provider_imports(source: str) -> list[str]:
+def provider_imports(source: str, settings_file: bool = False) -> list[str]:
     """Ways a Python source file reaches a model provider (empty list = clean).
+
+    Loaders and exec/eval/compile count only when they are the real ones, resolved through the
+    file's imports (importlib.import_module, `import builtins as b; b.exec`), not methods that
+    share the name (re.compile, stmt.compile(engine), finder.find_spec). `settings_file`: the
+    settings class declares the LLM connection settings, so only that finding is skipped there.
 
     A lint for the routes code normally takes, not a sandbox: deliberately obfuscated code
     (getattr on builtins, sys.modules, strings built at run time) can still get past it, which
     is what review is for.
     """
     found = []
-    for node in ast.walk(ast.parse(source)):
+    tree = ast.parse(source)
+    modules, functions = _aliases(tree)
+    for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             found += [a.name for a in node.names if _is_provider(a.name)]
         elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
@@ -522,20 +593,29 @@ def provider_imports(source: str) -> list[str]:
             found += [
                 f"loader {a.asname or a.name}"
                 for a in node.names
-                if a.name.endswith("import_module") and a.asname
+                if node.module in _LOADER_MODULES and a.name == "import_module" and a.asname
             ]
         elif isinstance(node, ast.Call):
-            func = node.func
-            called = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
+            qualified = _qualified(node.func, modules, functions)
+            called = qualified.rpartition(".")[2]
             arg = _first_argument(node)
-            if _loads_modules(called) and arg is not None:
+            if _loads_modules(qualified) and arg is not None:
                 if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
                     module = arg.value.split(":")[0]  # pkgutil.resolve_name("pkg:attr")
                     candidates = [module] + [f"{module}.{n}" for n in _fromlist(node)]
                     found += [c for c in candidates if _is_provider(c)]
                 elif not _is_own_package(arg):
                     found.append(f"{called}() with a computed module name")
-            elif called in {"exec", "eval", "compile"} and arg is not None:
+            elif (
+                qualified.rpartition(".")[0] in _BUILTINS
+                and called
+                in {
+                    "exec",
+                    "eval",
+                    "compile",
+                }
+                and arg is not None
+            ):
                 if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
                     try:
                         found += provider_imports(arg.value)
@@ -543,7 +623,11 @@ def provider_imports(source: str) -> list[str]:
                         pass
                 elif not isinstance(arg, ast.Constant):
                     found.append(f"{called}() of computed code")
-        elif isinstance(node, ast.Attribute) and node.attr in LLM_CONNECTION_SETTINGS:
+        elif (
+            isinstance(node, ast.Attribute)
+            and node.attr in LLM_CONNECTION_SETTINGS
+            and not settings_file
+        ):
             found.append(f"LLM connection setting {node.attr}")
         elif isinstance(node, ast.Constant) and isinstance(node.value, str | bytes):
             text = node.value if isinstance(node.value, str) else node.value.decode("latin-1")
@@ -551,7 +635,7 @@ def provider_imports(source: str) -> list[str]:
             found += [
                 f"LLM connection setting {n.upper()}"
                 for n in LLM_CONNECTION_SETTINGS
-                if n.upper() in text
+                if n.upper() in text and not settings_file
             ]
     return found
 
@@ -590,6 +674,11 @@ def provider_imports(source: str) -> list[str]:
         "URL = 'http://localhost:11434/api/chat'",
         "URL = b'https://api.openai.com/v1'",
         "import langgraph",
+        "import builtins as b\nb.exec(code)",
+        "import builtins\nbuiltins.compile(code, 'x', 'exec')",
+        "import importlib as il\nil.import_module(name)",
+        "import importlib.util\nimportlib.util.find_spec(name)",
+        "from runpy import run_module as go\ngo(name)",
         "from agents import Agent",
         "httpx.post(settings.llm_base_url, json=body)",
         "key = os.environ['LLM_API_KEY']",
@@ -609,33 +698,75 @@ def test_the_boundary_check_catches(source):
         "import logging\nlogging.getLogger('transformers')",
         "import importlib\nimportlib.import_module('app.modules.chat')",
         "import importlib\nimportlib.import_module(f'app.modules.{name}.models')",
+        "import re\nPATTERN = re.compile(rf'(?:{OTHER})')",
+        "query = stmt.compile(engine)",
+        "spec = finder.find_spec(name)",
+        "import mylib\nmylib.find_spec(name)",  # a loader name on a module that loads nothing
+        "result = session.exec(statement)",
+        "value = obj.eval(expr)",
     ],
 )
 def test_the_boundary_check_allows(source):
     assert provider_imports(source) == []
 
 
-def _sources_outside_llm() -> list[Path]:
-    """Every Python file of the API and the UI except the llm module, the settings class (which
-    declares the LLM settings) and tests, wherever later cards add them (scripts, pages)."""
-    skip_dirs = {".venv", "venv", "tests", "__pycache__", "node_modules"}
-    allowed = {APP / "modules" / "llm", APP / "config.py"}
+SKIP_DIRS = {".venv", "venv", "tests", "__pycache__", "node_modules"}
+SETTINGS_FILE = APP / "config.py"
 
-    def wanted(path: Path) -> bool:
-        if skip_dirs & set(path.parts):
+
+def _wanted(path: Path, root: Path) -> bool:
+    """Whether the lint scans `path`: not in the llm module, not in a skipped folder (matched
+    below `root`, so the repo's own location doesn't matter), not in any virtualenv (a folder
+    holding pyvenv.cfg, whatever it is called)."""
+    relative = path.relative_to(root)
+    if SKIP_DIRS & set(relative.parts[:-1]):
+        return False
+    folder = path.parent
+    while folder != root and root in folder.parents:
+        if (folder / "pyvenv.cfg").exists():
             return False
-        return not any(path == a or a in path.parents for a in allowed)
+        folder = folder.parent
+    llm = APP / "modules" / "llm"
+    return not (path == llm or llm in path.parents)
 
-    return [p for root in (APP.parent, UI) for p in root.rglob("*.py") if wanted(p)]
+
+def _sources_outside_llm() -> list[Path]:
+    """Every Python file of the API and the UI except the llm module and tests, wherever later
+    cards add them (scripts, pages). The settings class is scanned too, apart from the LLM
+    connection settings it declares."""
+    return [p for root in (APP.parent, UI) for p in root.rglob("*.py") if _wanted(p, root)]
+
+
+def test_the_settings_file_is_scanned_except_for_its_llm_settings():
+    source = "llm_api_key: str = ''\nimport openai"
+    assert provider_imports(source, settings_file=True) == ["openai"]
+    assert "LLM connection setting llm_api_key" not in provider_imports(source, settings_file=True)
+
+
+def test_folders_are_skipped_by_their_place_in_the_repo_not_on_disk(tmp_path):
+    root = tmp_path / "tests" / "venv" / "repo"  # the repo itself inside folders named so
+    app = root / "app" / "page.py"
+    venv = root / "env312" / "lib" / "site.py"
+    test = root / "tests" / "test_x.py"
+    for path in (app, venv, test):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("x = 1", encoding="utf-8")
+    (root / "env312" / "pyvenv.cfg").write_text("home = x", encoding="utf-8")
+    assert _wanted(app, root)
+    assert not _wanted(venv, root)  # a virtualenv, whatever its name
+    assert not _wanted(test, root)
 
 
 def test_no_code_outside_llm_reaches_a_provider():
     sources = _sources_outside_llm()
     assert any(p.parts[-2] == "views" for p in sources), "UI sources were not found"
+    assert SETTINGS_FILE in sources
     offenders = [
         f"{path}: {finding}"
         for path in sources
-        for finding in provider_imports(path.read_text(encoding="utf-8"))
+        for finding in provider_imports(
+            path.read_text(encoding="utf-8"), settings_file=path == SETTINGS_FILE
+        )
     ]
     assert offenders == []
 
