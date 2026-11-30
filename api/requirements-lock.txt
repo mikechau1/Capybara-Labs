@@ -2,10 +2,10 @@
 # the same embedding vectors, every time. The Dockerfile installs exactly this list (--no-deps)
 # and then runs pip check. torch is the CPU-only build from the PyTorch index.
 #
-# To change a dependency: edit pyproject.toml, build the image without this file's install step
-# (or in a fresh python:3.12-slim container: pip install --extra-index-url
-# https://download.pytorch.org/whl/cpu "torch==<ver>+cpu" ".[embeddings]"), then replace this file
-# with `pip freeze` minus the capybara-api line. tests/test_embeddings.py checks the two agree.
+# To change a dependency: edit pyproject.toml, then in a fresh python:3.12-slim container install
+# torch alone from the CPU index (pip install --index-url https://download.pytorch.org/whl/cpu
+# "torch==<ver>+cpu") and then the app (pip install ".[embeddings]", from PyPI), and replace this
+# file with `pip freeze` minus the capybara-api line. tests/test_embeddings.py checks they agree.
 alembic==1.20.1
 annotated-doc==0.0.7
 annotated-types==0.8.0

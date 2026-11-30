@@ -8,6 +8,7 @@ tests are skipped, so CI and teammates without PyTorch still run everything else
 import logging
 import math
 import re
+import sys
 import threading
 import time
 import tomllib
@@ -69,7 +70,7 @@ def test_dockerfile_pins_the_base_image_and_model_revision():
     assert re.search(r"^FROM python:3\.12-slim@sha256:[0-9a-f]{64}$", dockerfile, re.M)
     assert f"revision='{MODEL_REVISION}'" in dockerfile
     assert re.fullmatch(r"[0-9a-f]{40}", MODEL_REVISION)
-    assert "pip check" in dockerfile
+    assert dockerfile.count("&& pip check") == 2  # after the lock install and after the app
     # torch alone from the PyTorch index; everything else from PyPI only, all --no-deps.
     assert "--extra-index-url" not in dockerfile
     torch_step = re.search(
@@ -167,7 +168,19 @@ HARD_TEXTS = {
     "123e4567-e89b-12d3-a456-426614174000": 25,  # a UUID
     "1234567890 98765.4321 3.14159265": 18,
     "internationalization": 3,
+    # Other languages, measured 2026-11-29 (the fake used to give a third of these).
+    "Платежи поставщикам приостановлены до конца квартала": 30,
+    "Οι πληρωμές προμηθευτών αναστέλλονται μέχρι το τέλος": 41,
+    "Tedarikçi ödemeleri çeyrek sonuna kadar askıya alındı": 26,
 }
+
+
+def test_fake_token_count_rule():
+    fake = FakeEmbedder()
+    assert fake.count_tokens("three short words") == 5  # ceil(1.1 x 3 x 1.3)
+    assert fake.count_tokens("internationalization") == 6  # ceil(1.1 x 20 / 4)
+    assert fake.count_tokens("ab12cd") == 6  # ceil(1.1 x 0.9 x 6)
+    assert fake.count_tokens("Привет") == 7  # ceil(1.1 x 6): non-ASCII words, one per letter
 
 
 def test_fake_token_count_errs_high_for_codes_and_identifiers():
@@ -379,55 +392,55 @@ def test_the_fake_count_is_an_upper_bound_of_the_real_one(local: LocalEmbedder):
         assert fake.count_tokens(text) >= local.count_tokens(text), text[:40]
 
 
-def test_count_tokens_never_touches_the_models_shared_tokenizer(local: LocalEmbedder, monkeypatch):
-    """The shared tokenizer is what encode() reconfigures on other threads; count_tokens must
-    use its own copy. Deterministic, unlike the threaded test below."""
+def test_count_tokens_leaves_the_shared_tokenizer_alone(local: LocalEmbedder):
+    """encode() relies on the shared tokenizer's truncation setting; tokenize() used to reset
+    it. Deterministic: fails on the old count_tokens, passes when counting uses its own copy."""
+    shared = local._model.tokenizer.backend_tokenizer
+    before = shared.truncation
+    shared.enable_truncation(7)
+    try:
+        assert local.count_tokens("vendor payment approval " * 10) == 30
+        assert shared.truncation["max_length"] == 7
+    finally:
+        if before is None:
+            shared.no_truncation()
+        else:
+            shared.enable_truncation(**before)
 
-    class Untouchable:
-        def __getattr__(self, name):
-            raise AssertionError(f"count_tokens used the shared tokenizer ({name})")
 
-        def __call__(self, *args, **kwargs):
-            raise AssertionError("count_tokens used the shared tokenizer")
-
-    expected = local.count_tokens("Q4 vendor payments are on hold.")
-    monkeypatch.setattr(local._model, "tokenizer", Untouchable())
-    assert local.count_tokens("Q4 vendor payments are on hold.") == expected
-
-
-def test_counting_tokens_while_embedding_changes_nothing(local: LocalEmbedder):
-    """count_tokens on one thread while embed runs on others: no tokenizer error, and the
-    vectors are exactly the ones a quiet run gives (the shared tokenizer is never touched)."""
-    long_text = "vendor payment approval " * 400  # far past the input limit: must be truncated
-    batch = [long_text, "Q4 vendor payments are on hold.", "The deploy runs nightly."] * 6
-    expected = local.embed(batch)
+def test_counting_while_encoding_keeps_truncation(local: LocalEmbedder):
+    """The race itself: counts on other threads while a long text is encoded. With the old
+    count_tokens an untruncated input reached the model (a size-mismatch error) within the
+    first encodes; the very short thread switch interval makes that interleaving likely."""
+    long_text = "vendor payment approval " * 400
+    want = local._encode([long_text])[0]
     errors: list[BaseException] = []
-    results: list[list[list[float]]] = []
+    stop = threading.Event()
 
-    def embed_repeatedly():
+    def encode():
         try:
-            for _ in range(3):
-                results.append(local.embed(batch))
+            for _ in range(20):
+                got = local._encode([long_text])[0]
+                assert all(math.isclose(a, b, abs_tol=1e-6) for a, b in zip(got, want, strict=True))
         except BaseException as exc:  # noqa: BLE001 - any error fails the test below
             errors.append(exc)
+        finally:
+            stop.set()
 
-    def count_repeatedly():
-        try:
-            for _ in range(300):
-                local.count_tokens(long_text)
-        except BaseException as exc:  # noqa: BLE001
-            errors.append(exc)
+    def count():
+        while not stop.is_set():
+            local.count_tokens("short query")
 
-    threads = [threading.Thread(target=embed_repeatedly) for _ in range(2)]
-    threads += [threading.Thread(target=count_repeatedly) for _ in range(2)]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join()
+    old = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)
+    try:
+        threads = [threading.Thread(target=encode)] + [
+            threading.Thread(target=count) for _ in range(3)
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+    finally:
+        sys.setswitchinterval(old)
     assert errors == []
-    for vectors in results:
-        assert all(
-            math.isclose(a, b, abs_tol=1e-6)
-            for got, want in zip(vectors, expected, strict=True)
-            for a, b in zip(got, want, strict=True)
-        )

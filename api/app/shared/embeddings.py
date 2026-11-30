@@ -94,10 +94,10 @@ class LocalEmbedder:
         self._model = SentenceTransformer(MODEL_NAME, revision=MODEL_REVISION, device="cpu")
         self._batch_size = batch_size
         # count_tokens gets its own copy of the tokenizer. The model's fast tokenizer is shared
-        # state: tokenize() switches its truncation off while encode() on another thread
-        # switches it on and holds a Rust borrow, which fails ("Already borrowed") or encodes a
-        # batch untruncated (different vectors, or an IndexError past 512 pieces). The copy has
-        # truncation off for good, and a lock of its own for the same borrow reason.
+        # state: tokenize() switched its truncation off while encode() on another thread had
+        # just switched it on, so a long chunk could reach the model untruncated (a size
+        # mismatch error past 512 pieces, or different vectors). The copy has truncation off
+        # for good, and a lock of its own so two counts never share it either.
         from tokenizers import Tokenizer
 
         self._counter = Tokenizer.from_str(self._model.tokenizer.backend_tokenizer.to_str())
@@ -169,15 +169,19 @@ class FakeEmbedder:
 
     def count_tokens(self, text: str) -> int:
         """An estimate of the real tokenizer's count that errs high, so chunker tests split no
-        later than the real model would. An ordinary word (letters only, lower case or
-        capitalised) is 1.3 pieces, or a quarter of its length if longer; anything else (digits,
-        camelCase, commit SHAs, ticket ids, base64) is 0.9 pieces per character, since the
-        real tokenizer cuts those into short pieces (a 40-character SHA is 32). Punctuation
-        marks and CJK characters are one each, plus 10%. Measured against the real tokenizer
-        on 2026-11-29 (tests/test_embeddings.py keeps it an upper bound)."""
+        later than the real model would. An ordinary English word (letters only, lower case or
+        capitalised) is 1.3 pieces, or a quarter of its length if longer; a word with other
+        letters (Russian, Greek, Turkish, ...) is one piece per letter; anything else
+        (digits, camelCase, commit SHAs, ticket ids, base64) is 0.9 per character. Punctuation
+        marks and CJK characters are one each, plus 10%. Measured against the real tokenizer on
+        2026-11-29: it is high for prose (about 1.6x), code, logs, URLs and other languages
+        (tests/test_embeddings.py checks), but unusual lowercase ASCII words run together
+        ("getuserbyid", "kubectl") can count low."""
         pieces = 0.0
         for word in _WORD.findall(text):
-            if word.isalpha() and (word.islower() or word.istitle()):
+            if not word.isascii():
+                pieces += len(word)  # other scripts split into short pieces, often per letter
+            elif word.isalpha() and (word.islower() or word.istitle()):
                 pieces += max(1.3, len(word) / 4)
             else:
                 pieces += 0.9 * len(word)

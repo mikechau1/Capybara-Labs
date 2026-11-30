@@ -1,5 +1,5 @@
 # Base image pinned by digest, so a rebuild can't pick up a different Python. (Card M1-09 adds
-# Debian security updates right after this line; repeatable vectors come from the torch,
+# a Debian security update step right after the FROM line below; repeatable vectors come from the torch,
 # model and lock pins, not from the OS libraries.)
 FROM python:3.12-slim@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b
 
