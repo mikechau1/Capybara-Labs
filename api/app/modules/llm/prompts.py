@@ -103,7 +103,7 @@ def answer_prompt(question: str, chunks: list[RetrievedChunk], history: list[Tur
     messages = [
         {
             "role": turn.role,
-            "content": plain_text(turn.text, citations=False)
+            "content": clean(plain_text(turn.text, citations=False))  # stored text may be edited
             if turn.role == "assistant"
             else clean(turn.text),
         }

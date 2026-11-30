@@ -85,7 +85,7 @@ _KEPT_FORMAT_CHARACTERS = {"\u200c", "\u200d"}  # ZWNJ, ZWJ: needed by Persian, 
 _INVISIBLE = frozenset(
     [chr(c) for c in range(0xFE00, 0xFE10)]
     + [chr(c) for c in range(0xE0100, 0xE01F0)]
-    + list("\u034f\u180b\u180c\u180d\u180f\u115f\u1160\u3164\uffa0\u17b4\u17b5")
+    + list("\u034f\u180b\u180c\u180d\u180f\u115f\u1160\u3164\uffa0\u17b4\u17b5\U00016fe4")
 )
 # Ignored inside a citation marker as well: they show nothing on their own after a digit.
 _BLANK_IN_MARKERS = frozenset("\u2800\u20e3")  # braille blank, combining keycap
@@ -95,8 +95,10 @@ _INFO = re.compile(r"[A-Za-z0-9_+.#-]{1,30}")  # a code block language worth kee
 _PUNCTUATION = frozenset(string.punctuation)
 _SPACES = re.compile(r"[ \t]+")
 
-_OPEN = "[［【〖〔⟦﹇﹝⁅〘〚❲⟬⦋⦍⦏⸢⸤⸦⸨"
-_CLOSE = "]］】〗〕⟧﹈﹞⁆〙〛❳⟭⦌⦎⦐⸣⸥⸧⸩"
+# Square brackets and everything drawn like them: full-width, lenticular, tortoise shell,
+# white, with quill or stroke, vertical forms, and the CJK corner brackets.
+_OPEN = "[［【〖〔⟦﹇﹝⁅〘〚❲⟬⦋⦍⦏⦗⸢⸤⸦⸨⹕⹗︻︹︗﹁﹃「『｢⟮"
+_CLOSE = "]］】〗〕⟧﹈﹞⁆〙〛❳⟭⦌⦎⦐⦘⸣⸥⸧⸩⹖⹘︼︺︘﹂﹄」』｣⟯"
 _BRACKETS = "".join(re.escape(c) for c in _OPEN + _CLOSE)
 # A marker candidate: one bracket pair around anything on one line that holds no other
 # bracket. A match can only start at an opening bracket and stops at the next bracket or line
@@ -119,7 +121,10 @@ _TOKEN = re.compile(r"[^\W\d_]+|\d+|[-–—−~〜]+|\s+|\S")
 _DASH = re.compile(r"[-–—−~〜]+")
 _LIST_SEPARATORS = frozenset(",;&、，；") | {"and", "or", "und", "et", "y"}
 _RANGE_WORDS = frozenset({"to", "bis"})
-_LEADING = frozenset("^#†\\")  # [^1] [#1] [†1] and [\\1] (from an escaped bracket)
+# Decorations an item may have at its start ([^1] [#1] [†1] [*1*] [_1_], and [\\1] from an
+# escaped bracket) and at its end ([1†] [1\\] [1.] [1*] [1_] [^1^]).
+_LEADING = frozenset("^#†\\*_")
+_TRAILING = frozenset("†\\*_.^")
 _DATA = re.compile(r"\d+(?:-\d+){2,}")  # 1-800-555-1234, 2026-11-27: data, not a range
 _PLACEHOLDER = re.compile("\x00(\\d+)\x01")  # a checked marker, between passes
 _CODE_START, _CODE_END = "\x02", "\x03"  # inline code, in drop_citations_across_code
@@ -175,7 +180,7 @@ def _spaced_items(tokens: list[str]) -> list[str]:
             continue
         after = tokens[i + 1] if i + 1 < len(tokens) else ""
         before = result[-1] if result else ""
-        trailing = before in ("\\", "†") or (
+        trailing = before in _TRAILING or (
             len(result) >= 2 and result[-2] == "†" and before in _SOURCE_WORDS
         )
         if result and after and (after in _LEADING or trailing):
@@ -184,13 +189,14 @@ def _spaced_items(tokens: list[str]) -> list[str]:
 
 
 def _undecorated(tokens: list[str]) -> list[str]:
-    """One item's tokens without leading ^ # † \\ and trailing \\ † †source (repeated). Index
-    arithmetic, not repeated slicing, so a run of thousands of decorations stays linear."""
+    """One item's tokens without `_LEADING` and `_TRAILING` decorations or a trailing †source
+    (repeated). Index arithmetic, not repeated slicing, so a run of thousands of decorations
+    stays linear."""
     start, end = 0, len(tokens)
     while start < end and tokens[start] in _LEADING:
         start += 1
     while end > start:
-        if tokens[end - 1] in ("\\", "†"):
+        if tokens[end - 1] in _TRAILING:
             end -= 1
         elif end - start >= 2 and tokens[end - 2] == "†" and tokens[end - 1] in _SOURCE_WORDS:
             end -= 2
@@ -203,8 +209,9 @@ def citation_items(inner: str) -> list[str] | None:
     """The items of a marker's inside ("1", "2-4", and malformed ones such as "-1" or "3-" for
     the caller to refuse) if it reads as a citation, else None.
 
-    It reads as one if, after at most one leading word for "source" (with "." or ":") and the
-    decorations ^ # † \\ at the start, and before a "\\" or a †word at the end, it holds a number
+    It reads as one if, after at most one leading word for "source" (with "." or ":") and
+    without the decorations at each item's edges (^ # † * _ \\ at the start; † * _ . ^ \\ or a
+    †word at the end), it holds a number
     and nothing but numbers, list separators (, ; & 、 and or ...), dashes and "to". Digits may
     be any script's, superscript, circled or CJK numerals; format characters are ignored."""
     # Ignored: every character that shows nothing on its own (format characters, combining

@@ -29,8 +29,8 @@ Rules it enforces:
   so a number in a form not listed there ([7, p. 3], (7)) is shown too; the rules tell the
   model to cite as [n].
 - A marker naming any number that wasn't sent (e.g. [7] when 3 chunks were sent, [0], [2023],
-  [1, 7], [2-9]) is removed whole, with the spaces before it, and logged with its numbers
-  only, never the answer or chunk text.
+  [1, 7], [2-9]) is removed whole, with the spaces before it, and only counted in the log:
+  never its numbers (they may be a phone or card number) or the answer or chunk text.
 - The remaining sources are renumbered 1, 2, ... in the order the answer first cites them,
   and each is written as [n] ([1, 3] becomes [1][2]), so the sources list holds exactly the
   cited chunks. The same chunk passed twice would be two sources; retrieval (M2-07) passes each
@@ -74,7 +74,6 @@ log = logging.getLogger(__name__)
 NOTHING_FOUND = "I couldn't find anything you have access to that answers this question."
 SNIPPET_CHARS = 240  # longest snippet shown under a source in the sources panel
 MAX_ANSWER_CHARS = 20_000  # far more than any real answer; a longer one is a runaway model
-MAX_LOGGED = 20  # invalid markers logged per answer
 
 _NUMBER = re.compile(r"\d{1,6}")
 _RANGE = re.compile(r"(\d{1,6})\s*(?:[-–—−~〜]+|to|bis)\s*(\d{1,6})", re.IGNORECASE)
@@ -114,7 +113,8 @@ def answer_from_chunks(
         log.warning(
             "removed citations of sources that were not sent",
             extra={
-                "invalid_citations": [_loggable(item) for item in invalid[:MAX_LOGGED]],
+                # How many, never which: an item can be part of a phone or card number.
+                "invalid_citations": len(invalid),
                 "sources_sent": len(chunks),
             },
         )
@@ -178,14 +178,6 @@ def check_citations(text: str, sent: int) -> tuple[list[Piece], list[int], list[
     except TooNested:
         raise LLMBadOutput("the model's answer had too many nested citations") from None
     return pieces, order, invalid
-
-
-def _loggable(item: str) -> str:
-    """An invalid marker item as it may be logged: a short number or range as it is; anything
-    else (a phone number or date beside a citation) only as its kind, never its digits."""
-    if _NUMBER.fullmatch(item) or _RANGE.fullmatch(item):
-        return item  # at most 6 digits, or a range of two
-    return "<not a number>"
 
 
 def _numbers(item: str, sent: int) -> list[int] | None:
