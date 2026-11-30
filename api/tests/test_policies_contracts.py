@@ -96,6 +96,16 @@ def test_blank_or_padded_ids_are_refused_by_the_schema_not_trimmed(value: str):
         )
 
 
+@pytest.mark.parametrize(("length", "accepted"), [(255, True), (256, False)])
+def test_a_user_id_fits_the_column_or_is_refused_by_the_schema(length: int, accepted: bool):
+    body = {"grantee_user_id": "u" * length, "source_type": "docs", "max_sensitivity": "internal"}
+    if accepted:
+        assert GrantCreate.model_validate(body).grantee_user_id == "u" * length
+    else:
+        with pytest.raises(ValidationError):
+            GrantCreate.model_validate(body)
+
+
 # 3. "any" can never be a real department
 
 

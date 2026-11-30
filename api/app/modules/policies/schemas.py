@@ -13,6 +13,9 @@ from app.shared.types import Role, Sensitivity, SourceType
 # "Whitespace" is exactly space, tab, newline, CR, form feed and vertical tab, written out the
 # same way in the CHECKs (PostgreSQL's and Python's \s disagree on Unicode spaces).
 NonBlank = Annotated[str, StringConstraints(pattern=r"^[^ \t\n\r\f\v](?:[\s\S]*[^ \t\n\r\f\v])?$")]
+# A user id: NonBlank, and no longer than the grants table's String(255) columns, so a longer
+# one is a 422 instead of a database error.
+UserId = Annotated[NonBlank, StringConstraints(max_length=255)]
 
 
 def _not_any(value: str) -> str:
@@ -39,7 +42,7 @@ class GrantRules(BaseModel):
     # Grantee: either a department (or None for any) plus minimum role, or one named user.
     grantee_department: DepartmentId | None = None
     grantee_min_role: Role | None = None
-    grantee_user_id: NonBlank | None = None
+    grantee_user_id: UserId | None = None
     source_type: SourceType | None = None  # None means any
     max_sensitivity: Sensitivity
     expires_at: AwareDatetime | None = None  # required when max_sensitivity is restricted
@@ -95,7 +98,7 @@ class Grant(GrantRules):
 
     id: UUID  # sent as a string in JSON
     owning_department: str
-    created_by: NonBlank
+    created_by: UserId
     created_at: AwareDatetime
     revoked_at: AwareDatetime | None = None
 
