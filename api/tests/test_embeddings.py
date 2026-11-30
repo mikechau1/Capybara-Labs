@@ -172,14 +172,16 @@ HARD_TEXTS = {
     "Платежи поставщикам приостановлены до конца квартала": 30,
     "Οι πληρωμές προμηθευτών αναστέλλονται μέχρι το τέλος": 41,
     "Tedarikçi ödemeleri çeyrek sonuna kadar askıya alındı": 26,
+    "공급업체 결제는 분기 말까지 보류됩니다": 26,  # Korean: syllables split into sub-letters
 }
 
 
 def test_fake_token_count_rule():
     fake = FakeEmbedder()
-    assert fake.count_tokens("three short words") == 5  # ceil(1.1 x 3 x 1.3)
+    assert fake.count_tokens("the cat sat") == 5  # ceil(1.1 x 3 x 1.3)
     assert fake.count_tokens("internationalization") == 6  # ceil(1.1 x 20 / 4)
-    assert fake.count_tokens("ab12cd") == 6  # ceil(1.1 x 0.9 x 6)
+    assert fake.count_tokens("ab12cd34ef") == 10  # ceil(1.1 x 0.9 x 10)
+    assert fake.count_tokens("日本語") == 7  # ceil(1.1 x (3 letters + 3 wide characters))
     assert fake.count_tokens("Привет") == 7  # ceil(1.1 x 6): non-ASCII words, one per letter
 
 

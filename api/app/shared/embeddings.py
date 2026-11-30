@@ -175,8 +175,9 @@ class FakeEmbedder:
         (digits, camelCase, commit SHAs, ticket ids, base64) is 0.9 per character. Punctuation
         marks and CJK characters are one each, plus 10%. Measured against the real tokenizer on
         2026-11-29: it is high for prose (about 1.6x), code, logs, URLs and other languages
-        (tests/test_embeddings.py checks), but unusual lowercase ASCII words run together
-        ("getuserbyid", "kubectl") can count low."""
+        (tests/test_embeddings.py checks), but long or unusual ASCII-only words can count low:
+        identifiers run together ("getuserbyid", "kubectl") and compounds written without
+        accents ("Lieferantenzahlungen", 16 real pieces against 13)."""
         pieces = 0.0
         for word in _WORD.findall(text):
             if not word.isascii():
