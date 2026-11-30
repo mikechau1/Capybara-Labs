@@ -109,5 +109,6 @@ def answer_prompt(question: str, chunks: list[RetrievedChunk], history: list[Tur
         }
         for turn in history
     ]
+    question = clean(question)
     messages.append({"role": "user", "content": f"{sources_block(chunks)}\n\nQuestion: {question}"})
     return Prompt(system=ANSWER_RULES, messages=messages)

@@ -85,7 +85,7 @@ _KEPT_FORMAT_CHARACTERS = {"\u200c", "\u200d"}  # ZWNJ, ZWJ: needed by Persian, 
 _INVISIBLE = frozenset(
     [chr(c) for c in range(0xFE00, 0xFE10)]
     + [chr(c) for c in range(0xE0100, 0xE01F0)]
-    + list("\u034f\u180b\u180c\u180d\u180f\u115f\u1160\u3164\uffa0")
+    + list("\u034f\u180b\u180c\u180d\u180f\u115f\u1160\u3164\uffa0\u17b4\u17b5")
 )
 # Ignored inside a citation marker as well: they show nothing on their own after a digit.
 _BLANK_IN_MARKERS = frozenset("\u2800\u20e3")  # braille blank, combining keycap
@@ -130,13 +130,14 @@ def hidden(char: str) -> bool:
     """Whether `char` is invisible or a control character with no place in an answer: format
     characters (zero-width, bidi controls, tag characters) other than ZWNJ and ZWJ, variation
     selectors, Hangul fillers and the like (`_INVISIBLE`), private-use characters, lone
-    surrogates, and control characters other than tab and newline."""
+    surrogates, unassigned code points, and control characters other than tab and newline."""
     if char in _INVISIBLE:
         return True
     category = unicodedata.category(char)
     if category == "Cf":
         return char not in _KEPT_FORMAT_CHARACTERS
-    return category in {"Cc", "Co", "Cs"} and char not in "\n\t"
+    # Cn: unassigned code points, which browsers draw as nothing (U+E0200, U+2065, ...).
+    return category in {"Cc", "Co", "Cs", "Cn"} and char not in "\n\t"
 
 
 def clean(text: str) -> str:
@@ -148,16 +149,20 @@ def clean(text: str) -> str:
     )
 
 
-def visible(text: str) -> bool:
-    """Whether `text` has a character a reader can see: not a space, not `hidden`, not a format
-    character, not a combining mark on its own, not a braille blank."""
-    return any(
-        not c.isspace()
-        and not hidden(c)
-        and unicodedata.category(c) not in ("Cf", "Mn", "Me")
-        and c not in _BLANK_IN_MARKERS
-        for c in text
+def _shows(char: str) -> bool:
+    """Whether `char` puts something on screen by itself: not a space, not `hidden`, not a
+    format character, not a combining mark, not a braille blank or keycap."""
+    return (
+        not char.isspace()
+        and not hidden(char)
+        and unicodedata.category(char) not in ("Cf", "Mn", "Me")
+        and char not in _BLANK_IN_MARKERS
     )
+
+
+def visible(text: str) -> bool:
+    """Whether `text` has a character a reader can see (see `_shows`)."""
+    return any(_shows(c) for c in text)
 
 
 def _spaced_items(tokens: list[str]) -> list[str]:
@@ -179,17 +184,19 @@ def _spaced_items(tokens: list[str]) -> list[str]:
 
 
 def _undecorated(tokens: list[str]) -> list[str]:
-    """One item's tokens without leading ^ # † \\ and trailing \\ † †source (repeated)."""
-    while tokens and tokens[0] in _LEADING:
-        tokens = tokens[1:]
-    while tokens:
-        if tokens[-1] in ("\\", "†"):
-            tokens = tokens[:-1]
-        elif len(tokens) >= 2 and tokens[-2] == "†" and tokens[-1] in _SOURCE_WORDS:
-            tokens = tokens[:-2]
+    """One item's tokens without leading ^ # † \\ and trailing \\ † †source (repeated). Index
+    arithmetic, not repeated slicing, so a run of thousands of decorations stays linear."""
+    start, end = 0, len(tokens)
+    while start < end and tokens[start] in _LEADING:
+        start += 1
+    while end > start:
+        if tokens[end - 1] in ("\\", "†"):
+            end -= 1
+        elif end - start >= 2 and tokens[end - 2] == "†" and tokens[end - 1] in _SOURCE_WORDS:
+            end -= 2
         else:
             break
-    return tokens
+    return tokens[start:end]
 
 
 def citation_items(inner: str) -> list[str] | None:
@@ -200,15 +207,10 @@ def citation_items(inner: str) -> list[str] | None:
     decorations ^ # † \\ at the start, and before a "\\" or a †word at the end, it holds a number
     and nothing but numbers, list separators (, ; & 、 and or ...), dashes and "to". Digits may
     be any script's, superscript, circled or CJK numerals; format characters are ignored."""
-    # Ignored: format characters, combining marks (keycap, grapheme joiner, variation
-    # selectors, accents), Hangul fillers and braille blanks, so "[7" + any of them + "]" is [7].
-    text = "".join(
-        c
-        for c in inner
-        if unicodedata.category(c) not in ("Cf", "Mn", "Me")
-        and c not in _INVISIBLE
-        and c not in _BLANK_IN_MARKERS
-    )
+    # Ignored: every character that shows nothing on its own (format characters, combining
+    # marks such as the keycap or an accent, hidden ones, fillers, braille blanks), by the same
+    # rule as `visible`, so "[7" + any of them + "]" is [7].
+    text = "".join(c for c in inner if c.isspace() or _shows(c))
     text = unicodedata.normalize("NFKC", text).translate(_CJK_DIGITS)
     text = "".join(
         str(unicodedata.digit(c))

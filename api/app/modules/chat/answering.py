@@ -11,6 +11,11 @@ Card M3-04 owns this file. The pipeline (card M3-05) calls `answer_from_chunks`.
 chunks_retrieved), but M3-07's ChunkRef needs a document id, which RetrievedChunk doesn't carry
 yet (card M2-07 adds it).
 
+Sources: `title` and `snippet` are cleaned of invisible characters but are still text from
+documents. The chat page (card M3-08) must show them as plain text (st.text, or markdown with
+every character escaped), never with st.markdown or st.write as they are: a title such as
+"[hold](https://attacker.example)" would become a link.
+
 Rules it enforces:
 - No chunks: the fixed NOTHING_FOUND text is returned and the model is not called at all.
 - The model's reply is never shown as it came: `app/shared/answer_text.py` rebuilds it, so
@@ -53,7 +58,6 @@ from app.modules.chat.schemas import Source
 from app.modules.llm.base import LLM, LLMBadOutput, Turn
 from app.modules.retrieval.gateway import RetrievedChunk
 from app.shared.answer_text import (
-    Cite,
     Piece,
     Segment,
     TooNested,
@@ -62,7 +66,6 @@ from app.shared.answer_text import (
     rewrite_citations,
     segments,
     to_markdown,
-    to_plain,
     visible,
 )
 
@@ -72,7 +75,6 @@ NOTHING_FOUND = "I couldn't find anything you have access to that answers this q
 SNIPPET_CHARS = 240  # longest snippet shown under a source in the sources panel
 MAX_ANSWER_CHARS = 20_000  # far more than any real answer; a longer one is a runaway model
 MAX_LOGGED = 20  # invalid markers logged per answer
-MAX_LOGGED_CHARS = 20  # of each one
 
 _NUMBER = re.compile(r"\d{1,6}")
 _RANGE = re.compile(r"(\d{1,6})\s*(?:[-–—−~〜]+|to|bis)\s*(\d{1,6})", re.IGNORECASE)
@@ -106,13 +108,13 @@ def answer_from_chunks(
         raise LLMBadOutput("the model's answer was too long")
 
     pieces, order, invalid = check_citations(clean(raw), len(chunks))
-    if not visible(to_plain(p for p in pieces if not isinstance(p, Cite))):
+    if not any(visible(p.text) for p in pieces if isinstance(p, Segment)):  # text or code
         raise LLMBadOutput("the model's answer was empty")
     if invalid:
         log.warning(
             "removed citations of sources that were not sent",
             extra={
-                "invalid_citations": [item[:MAX_LOGGED_CHARS] for item in invalid[:MAX_LOGGED]],
+                "invalid_citations": [_loggable(item) for item in invalid[:MAX_LOGGED]],
                 "sources_sent": len(chunks),
             },
         )
@@ -176,6 +178,14 @@ def check_citations(text: str, sent: int) -> tuple[list[Piece], list[int], list[
     except TooNested:
         raise LLMBadOutput("the model's answer had too many nested citations") from None
     return pieces, order, invalid
+
+
+def _loggable(item: str) -> str:
+    """An invalid marker item as it may be logged: a short number or range as it is; anything
+    else (a phone number or date beside a citation) only as its kind, never its digits."""
+    if _NUMBER.fullmatch(item) or _RANGE.fullmatch(item):
+        return item  # at most 6 digits, or a range of two
+    return "<not a number>"
 
 
 def _numbers(item: str, sent: int) -> list[int] | None:
