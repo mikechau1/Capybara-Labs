@@ -353,12 +353,22 @@ def test_malformed_plans_become_bad_output_without_their_text(raw):
     assert "slack" not in str(error.value) and "not json" not in str(error.value)
 
 
+def test_names_in_a_plan_are_read_without_case_or_spaces():
+    plan = parse_plan(
+        {"sub_queries": [{"query": "q", "department": " FINANCE ", "source_type": "Docs"}]}
+    )
+    assert (plan.sub_queries[0].department, plan.sub_queries[0].source_type) == (
+        "finance",
+        SourceType.DOCS,
+    )
+
+
 @pytest.mark.parametrize(
     "raw",
     [
         {"sub_queries": []},
         {"sub_queries": [{"query": "  "}]},
-        {"sub_queries": [{"query": "q", "department": "Finance"}]},
+        {"sub_queries": [{"query": "q", "department": "fin_ance"}]},
         {"sub_queries": [{"query": "q", "department": "finance team"}]},
     ],
 )
