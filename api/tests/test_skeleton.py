@@ -21,9 +21,9 @@ def test_me_rejects_missing_or_unknown_user(client):
 
 
 def test_stub_endpoints_answer_501(client):
-    response = client.get("/api/v1/grants", headers=as_user("eng.owner"))
+    response = client.get("/api/v1/access-requests/mine", headers=as_user("eng.owner"))
     assert response.status_code == 501
-    assert "M4-01" in response.json()["detail"]
+    assert "M4-04" in response.json()["detail"]
 
 
 def test_dev_auth_refused_in_production():
