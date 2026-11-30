@@ -62,10 +62,13 @@ class StubLLM:
         *,
         deadline: float | None = None,
     ) -> Plan:
-        """One sub-query per department the question names, narrowed to the source types it
-        names. "Finance tickets?" -> finance/tickets; "engineering and finance" -> one query
-        each, every source type; a source type only -> that type everywhere; nothing named ->
-        one query over the whole scope. Never picks a metric."""
+        """One sub-query per department the question names and source type it names there.
+        "Finance tickets?" -> finance/tickets; "finance docs and tickets" -> one query each;
+        "engineering and finance" -> one query per department, every source type; a source
+        type only -> that type everywhere. A department that has none of the named types is
+        left out, never searched over types the question didn't name; if that leaves nothing,
+        or nothing is named, one query over the whole scope. At most three. Never picks a
+        metric."""
         self._record(
             "plan", question=question, pool_descriptions=pool_descriptions, metrics=metrics
         )
@@ -79,19 +82,18 @@ class StubLLM:
             department, source_type = split_pool_key(key)
             available.setdefault(department, set()).add(source_type)
 
+        named_departments = [d for d in sorted(available) if d in words]
         queries = []
-        for department in sorted(available):
-            if department not in words:
-                continue
-            types = [t for t in named_types if t in available[department]]
-            if named_types and len(types) == 1:
-                queries.append(
-                    SubQuery(query=question, department=department, source_type=types[0])
-                )
-            else:
+        for department in named_departments:
+            if not named_types:
                 queries.append(SubQuery(query=question, department=department))
-        if not queries and len(named_types) == 1:
-            queries.append(SubQuery(query=question, source_type=named_types[0]))
+            for source_type in named_types:
+                if source_type in available[department]:
+                    queries.append(
+                        SubQuery(query=question, department=department, source_type=source_type)
+                    )
+        if not named_departments:
+            queries += [SubQuery(query=question, source_type=t) for t in named_types]
         if not queries:
             queries.append(SubQuery(query=question))
         return Plan(sub_queries=queries[:MAX_SUB_QUERIES])
