@@ -69,7 +69,16 @@ def test_dockerfile_pins_the_base_image_and_model_revision():
     assert re.search(r"^FROM python:3\.12-slim@sha256:[0-9a-f]{64}$", dockerfile, re.M)
     assert f"revision='{MODEL_REVISION}'" in dockerfile
     assert re.fullmatch(r"[0-9a-f]{40}", MODEL_REVISION)
-    assert "--no-deps -r requirements-lock.txt" in dockerfile and "pip check" in dockerfile
+    assert "pip check" in dockerfile
+    # torch alone from the PyTorch index; everything else from PyPI only, all --no-deps.
+    assert "--extra-index-url" not in dockerfile
+    torch_step = re.search(
+        r"pip install --no-cache-dir --no-deps -r torch\.txt \\\s+--index-url (\S+)", dockerfile
+    )
+    assert torch_step and torch_step.group(1) == "https://download.pytorch.org/whl/cpu"
+    assert "grep '^torch==' requirements-lock.txt > torch.txt" in dockerfile
+    assert "grep -v '^torch==' requirements-lock.txt > rest.txt" in dockerfile
+    assert re.search(r"pip install --no-cache-dir --no-deps -r rest\.txt \\\n", dockerfile)
 
 
 def _lock() -> dict[str, str]:
@@ -148,6 +157,26 @@ def test_fake_token_count_errs_high():
     assert fake.count_tokens("three short words") >= 4  # 1.3 pieces per word, plus 10%
     assert fake.count_tokens("app/shared/embeddings.py:61") > fake.count_tokens("app shared")
     assert fake.count_tokens("日本語のテキスト" * 50) >= 400  # one per CJK character
+
+
+# Text the real tokenizer cuts into many pieces, with its real counts (measured 2026-11-29).
+HARD_TEXTS = {
+    "b6589fc6ab0dc82cf12099d1c2d40ab994e8410c": 32,  # a commit SHA
+    "rUZoL8g5ubbbPIa84yRnBUbHoWC8FJow": 20,  # base64
+    "getVendorPaymentStatusById parseAnswerFromModelReply": 20,  # camelCase
+    "123e4567-e89b-12d3-a456-426614174000": 25,  # a UUID
+    "1234567890 98765.4321 3.14159265": 18,
+    "internationalization": 3,
+}
+
+
+def test_fake_token_count_errs_high_for_codes_and_identifiers():
+    fake = FakeEmbedder()
+    for text, real in HARD_TEXTS.items():
+        assert fake.count_tokens(text) >= real, text
+    # Ordinary prose stays near the real count (15 real pieces here).
+    prose = "The quarterly vendor payment review found three invoices on hold pending approval."
+    assert 15 <= fake.count_tokens(prose) <= 25
 
 
 def test_setting_picks_the_fake(use_embedder):
@@ -329,6 +358,76 @@ def test_a_long_call_returns_every_vector_in_order():
 
 
 @pytest.mark.parametrize("make", [FakeEmbedder, lambda: _timed_embedder(0)])
-def test_a_plain_string_is_refused(make):
+@pytest.mark.parametrize("text", ["vendor payments", ""])
+def test_a_plain_string_is_refused(make, text):
+    # The same in both embedders, the empty string included.
     with pytest.raises(TypeError, match="list of texts"):
-        make().embed("vendor payments")
+        make().embed(text)
+
+
+def test_count_tokens_matches_the_models_own_tokenizer(local: LocalEmbedder):
+    texts = [*HARD_TEXTS, "Q4 vendor payments are on hold.", "日本語のテキスト", "a" * 3000]
+    for text in texts:
+        assert local.count_tokens(text) == len(local._model.tokenizer.tokenize(text)), text[:40]
+
+
+def test_the_fake_count_is_an_upper_bound_of_the_real_one(local: LocalEmbedder):
+    fake = FakeEmbedder()
+    docs = (Path(__file__).resolve().parents[1] / "app").rglob("*.py")
+    texts = [*HARD_TEXTS] + [p.read_text(encoding="utf-8")[:800] for p in docs]
+    for text in texts:
+        assert fake.count_tokens(text) >= local.count_tokens(text), text[:40]
+
+
+def test_count_tokens_never_touches_the_models_shared_tokenizer(local: LocalEmbedder, monkeypatch):
+    """The shared tokenizer is what encode() reconfigures on other threads; count_tokens must
+    use its own copy. Deterministic, unlike the threaded test below."""
+
+    class Untouchable:
+        def __getattr__(self, name):
+            raise AssertionError(f"count_tokens used the shared tokenizer ({name})")
+
+        def __call__(self, *args, **kwargs):
+            raise AssertionError("count_tokens used the shared tokenizer")
+
+    expected = local.count_tokens("Q4 vendor payments are on hold.")
+    monkeypatch.setattr(local._model, "tokenizer", Untouchable())
+    assert local.count_tokens("Q4 vendor payments are on hold.") == expected
+
+
+def test_counting_tokens_while_embedding_changes_nothing(local: LocalEmbedder):
+    """count_tokens on one thread while embed runs on others: no tokenizer error, and the
+    vectors are exactly the ones a quiet run gives (the shared tokenizer is never touched)."""
+    long_text = "vendor payment approval " * 400  # far past the input limit: must be truncated
+    batch = [long_text, "Q4 vendor payments are on hold.", "The deploy runs nightly."] * 6
+    expected = local.embed(batch)
+    errors: list[BaseException] = []
+    results: list[list[list[float]]] = []
+
+    def embed_repeatedly():
+        try:
+            for _ in range(3):
+                results.append(local.embed(batch))
+        except BaseException as exc:  # noqa: BLE001 - any error fails the test below
+            errors.append(exc)
+
+    def count_repeatedly():
+        try:
+            for _ in range(300):
+                local.count_tokens(long_text)
+        except BaseException as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    threads = [threading.Thread(target=embed_repeatedly) for _ in range(2)]
+    threads += [threading.Thread(target=count_repeatedly) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert errors == []
+    for vectors in results:
+        assert all(
+            math.isclose(a, b, abs_tol=1e-6)
+            for got, want in zip(vectors, expected, strict=True)
+            for a, b in zip(got, want, strict=True)
+        )

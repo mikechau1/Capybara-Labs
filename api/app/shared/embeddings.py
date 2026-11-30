@@ -93,6 +93,17 @@ class LocalEmbedder:
 
         self._model = SentenceTransformer(MODEL_NAME, revision=MODEL_REVISION, device="cpu")
         self._batch_size = batch_size
+        # count_tokens gets its own copy of the tokenizer. The model's fast tokenizer is shared
+        # state: tokenize() switches its truncation off while encode() on another thread
+        # switches it on and holds a Rust borrow, which fails ("Already borrowed") or encodes a
+        # batch untruncated (different vectors, or an IndexError past 512 pieces). The copy has
+        # truncation off for good, and a lock of its own for the same borrow reason.
+        from tokenizers import Tokenizer
+
+        self._counter = Tokenizer.from_str(self._model.tokenizer.backend_tokenizer.to_str())
+        self._counter.no_truncation()
+        self._counter.no_padding()
+        self._counter_lock = threading.Lock()
         actual = self._model.get_embedding_dimension()
         if actual != self.dimensions:
             raise RuntimeError(
@@ -100,12 +111,13 @@ class LocalEmbedder:
             )
 
     def count_tokens(self, text: str) -> int:
-        return len(self._model.tokenizer.tokenize(text))
+        with self._counter_lock:
+            return len(self._counter.encode(text, add_special_tokens=False).ids)
 
     def embed(self, texts: list[str]) -> list[list[float]]:
+        _refuse_blank(texts)  # first, so embed("") is a TypeError here too, as in FakeEmbedder
         if not texts:
             return []
-        _refuse_blank(texts)
         too_long = [n for n in (self.count_tokens(t) for t in texts) if n > MAX_INPUT_TOKENS]
         if too_long:
             # Never log the text itself: it may be restricted document content.
@@ -157,14 +169,21 @@ class FakeEmbedder:
 
     def count_tokens(self, text: str) -> int:
         """An estimate of the real tokenizer's count that errs high, so chunker tests split no
-        later than the real model would: 1.3 pieces per word, one per punctuation mark and per
-        CJK character, plus 10%. On this repo's own docs it came out 1.03-1.38x the real count
-        (measured 2026-11-22); plain prose is about 1.15 real pieces per word, text with paths,
-        numbers or code much more, which is why punctuation counts separately."""
-        words = len(_WORD.findall(text))
+        later than the real model would. An ordinary word (letters only, lower case or
+        capitalised) is 1.3 pieces, or a quarter of its length if longer; anything else (digits,
+        camelCase, commit SHAs, ticket ids, base64) is 0.9 pieces per character, since the
+        real tokenizer cuts those into short pieces (a 40-character SHA is 32). Punctuation
+        marks and CJK characters are one each, plus 10%. Measured against the real tokenizer
+        on 2026-11-29 (tests/test_embeddings.py keeps it an upper bound)."""
+        pieces = 0.0
+        for word in _WORD.findall(text):
+            if word.isalpha() and (word.islower() or word.istitle()):
+                pieces += max(1.3, len(word) / 4)
+            else:
+                pieces += 0.9 * len(word)
         punctuation = sum(1 for ch in text if not ch.isspace() and not ch.isalnum())
         wide = sum(1 for ch in text if unicodedata.east_asian_width(ch) in ("W", "F"))
-        return math.ceil(1.1 * (1.3 * words + punctuation + wide))
+        return math.ceil(1.1 * (pieces + punctuation + wide))
 
     def embed(self, texts: list[str]) -> list[list[float]]:
         _refuse_blank(texts)
