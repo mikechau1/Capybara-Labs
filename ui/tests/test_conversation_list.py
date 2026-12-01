@@ -71,7 +71,8 @@ def test_selecting_a_conversation_shows_its_messages(monkeypatch):
     at.sidebar.button(key="conv-c1").click().run()
     assert not at.exception
     assert at.session_state["conversation_id"] == "c1"
-    page = " ".join(m.value for m in at.markdown)
+    # Answers are markdown; titles may be plain text (card M3-08 shows them with st.text).
+    page = " ".join(e.value for e in [*at.markdown, *at.text])
     assert "Nightly at 02:00 UTC" in page and "Runbook" in page
 
 
