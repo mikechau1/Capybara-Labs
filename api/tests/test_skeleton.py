@@ -2,6 +2,8 @@ import pytest
 from pydantic import ValidationError
 
 from app.config import Settings
+from app.modules.auth.dependencies import CurrentUser
+from app.shared.errors import not_implemented
 from tests.conftest import as_user
 
 
@@ -21,9 +23,16 @@ def test_me_rejects_missing_or_unknown_user(client):
 
 
 def test_stub_endpoints_answer_501(client):
-    response = client.get("/api/v1/audit", headers=as_user("eng.owner"))
+    """An unbuilt card's endpoint answers 501 naming the card. Checked on a route added here:
+    each real stub becomes a real endpoint when its card is built."""
+
+    @client.app.get("/api/v1/test-stub")
+    def stub(user: CurrentUser) -> None:
+        raise not_implemented("XX-00")
+
+    response = client.get("/api/v1/test-stub", headers=as_user("eng.owner"))
     assert response.status_code == 501
-    assert "M4-03" in response.json()["detail"]
+    assert "XX-00" in response.json()["detail"]
 
 
 def test_dev_auth_refused_in_production():
