@@ -24,6 +24,10 @@ class Settings(BaseSettings):
     # Per request to the provider. One question makes two calls, each retried once (card M3-01).
     # At most 14: the worst case is 4 x timeout + 1 s, which must stay under the UI's 60 s.
     llm_timeout_seconds: float = Field(default=8.0, gt=0, le=14, allow_inf_nan=False)
+    # Discord connector (card M4-09). The token is a password: only ever from the environment,
+    # never stored in a source's config. Sources that replay a saved copy don't need it.
+    discord_bot_token: str = Field(default="", repr=False)
+    discord_api_base: str = "https://discord.com/api/v10"
 
     @field_validator("log_level", mode="before")
     @classmethod
