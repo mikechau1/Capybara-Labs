@@ -837,8 +837,10 @@ def test_refused_numbers_are_counted_never_logged(caplog, text, count):
     _answer(text)
     (removed,) = [r for r in caplog.records if r.message.startswith("removed citations")]
     assert removed.invalid_citations == count
+    standard = set(logging.makeLogRecord({}).__dict__)  # created, thread, process, ...
     for record in caplog.records:
-        logged = str(record.__dict__)
+        extras = {k: v for k, v in record.__dict__.items() if k not in standard}
+        logged = record.getMessage() + str(extras)
         assert not any(part in logged for part in ("555", "1234", "4111", "4567", "800"))
 
 
@@ -1187,3 +1189,22 @@ def test_history_is_plain_text_without_old_citations():
     assert [m["role"] for m in messages] == ["user", "assistant", "user"]
     assert messages[0]["content"] == "Any vendor holds [1]?"  # the user's words, as typed
     assert messages[1]["content"] == "Yes, payments are on hold. See `a[0]` and **this**."
+
+
+@pytest.mark.parametrize(
+    "made_up", ["[Source 1, Source 7]", "[1, source 7]", "[source 1; source 7]"]
+)
+def test_a_list_that_repeats_the_source_word_is_checked(made_up):
+    assert "7" not in _plain(f"Fact {made_up}.")
+
+
+@pytest.mark.parametrize("word", ["स्रोत", "nguồn", unicodedata.normalize("NFD", "källa")])
+def test_source_words_with_combining_marks_are_read(word):
+    assert _plain(f"Paid [1]. Also [{word} 9].") == "Paid [1]. Also."
+    assert [s.title for s in _answer(f"Paid [{word} 2].").sources] == ["Doc 2"]
+
+
+def test_every_source_is_marked_in_the_text():
+    checked = _answer("Fact [2]. `a [` [1] `] b`")
+    marked = {int(n) for n in re.findall(r"(?<![\\`\w])\[(\d+)\]", checked.text)}
+    assert marked == {s.number for s in checked.sources}
