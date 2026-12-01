@@ -81,6 +81,10 @@ services:
       idp:
         condition: service_healthy
         required: false
+    volumes:
+      # Docs sources point at folders relative to the repo root, which is / in this image
+      # (cards M2-05, M2-06). Read-only: ingestion never writes to the docs.
+      - ./seed:/seed:ro
     ports:
       - "8000:8000"
     healthcheck:
