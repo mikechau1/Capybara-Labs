@@ -25,7 +25,11 @@ try:
     me = api_client.get("/me")
 except api_client.ApiError as err:
     if err.status_code == 401 and config.AUTH_MODE == "oidc":
-        auth.ask_to_log_in_again()
+        # Only an expired token is fixed by logging in again. Any other 401 (a wrong
+        # OIDC_ISSUER, audience or key) would come straight back, so show the API's reason.
+        if err.code == auth.TOKEN_EXPIRED:
+            auth.ask_to_log_in_again()
+        auth.show_rejected_login(err.detail)
     if err.status_code == 403:
         # From /me, 403 means the account itself is not set up (no department or role).
         st.error(err.detail)
