@@ -1,18 +1,217 @@
 """The fixed question-answering pipeline. Card M3-05 owns this file.
 
-Each step is its own function so the planner (M3-03) and answer step (M3-04) can be built
-separately. The LLM never chooses what runs next.
+`POST /chat` calls `answer_question`. The steps always run in this order, and the LLM never
+chooses what runs next:
+
+1. Resolve the user's scope              policies.service.scope_for        (M2-02)
+2. Plan                                  chat.planner.plan_question        (M3-03)
+3. Decide the denied pools from the plan alone, before any search          (here)
+4. Retrieve, only inside the scope       retrieval.gateway.search          (M2-07)
+5. Answer and check the citations        chat.answering.answer_from_chunks (M3-04)
+6. Write the audit event and commit it with the request                    (M3-07)
+
+Denied pools (step 3). The planner names (department, source type) pools; `suggested_pools`
+lists them. A suggested pool is denied when the user can't read its *internal* level. Everyone
+reads public everywhere, so "can't read any level" would never deny anything; "can't read
+restricted" would flag every member's own department and tell them restricted data exists.
+Internal is what the demo shows: an Engineering member asking about Finance docs is told "you
+don't have access to Finance docs" and gets only Finance's public documents. The decision
+uses the plan and the scope only, so it is made before any company data is read. Pool names
+come from every registered source (the planner sees all names, never content; see
+chat/planner.py for that trade-off).
+
+Retrieval (step 4). Each sub-query is searched in the scope's pools that match its department
+and source type (or the whole scope when it names neither); the gateway intersects again, so a
+pool outside the scope can never be searched. The lists are merged by rank, one from each in
+turn, without repeats, up to MAX_CHUNKS.
+
+Status. "answered" when there were chunks to answer from; "no_access" when nothing was found
+but some suggested pools were denied (the answer says so, and `denied` lists them, so the page
+can offer "Request access", M4-05); "nothing_found" otherwise.
+
+Audit (step 6). Every request that reached retrieval writes one "chat" event: the question,
+the pools searched, denied and used, the chunks retrieved and cited, and the grants the answer
+relied on. It is committed with the request; if writing it fails, the request fails. If the
+model fails after retrieval, the event is still written (status "failed") before the error is
+returned, because chunks were already sent to the model.
+
+For M3-06 (conversations): `conversation_id` is the request's own, or a new id; nothing is
+stored yet and no history is sent. Store the conversation and its scope fingerprint here, and
+pass its earlier turns as `history`.
 """
 
-from app.modules.chat.schemas import ChatRequest, ChatResponse
-from app.shared.types import Principal
+import logging
+import uuid
+from collections.abc import Iterable, Sequence
+from datetime import datetime
+from itertools import zip_longest
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.modules.audit.schemas import AuditEventCreate, ChunkRef
+from app.modules.audit.writer import record
+from app.modules.chat.answering import answer_from_chunks
+from app.modules.chat.planner import describe_pools, plan_question, suggested_pools
+from app.modules.chat.schemas import ChatRequest, ChatResponse, DeniedPool
+from app.modules.llm.base import LLM, LLMError, SubQuery
+from app.modules.policies.scope import Scope
+from app.modules.policies.service import scope_for
+from app.modules.retrieval.gateway import RetrievedChunk, search, searchable_pools
+from app.modules.sources.models import Department, Source
+from app.shared.answer_text import Segment, to_markdown
+from app.shared.types import Pool, Principal, Sensitivity, SourceType
+
+log = logging.getLogger(__name__)
+
+MAX_CHUNKS = 8  # chunks sent to the answer step, across all sub-queries
+NO_ACCESS = (
+    "You don't have access to the sources that could answer this question. They are listed below."
+)
 
 
-def answer_question(principal: Principal, request: ChatRequest) -> ChatResponse:
-    # 1. Resolve scope                  policies.scope.resolve_scope      (M2-02)
-    # 2. Plan                           chat.planner.plan_question        (M3-03)
-    # 3. Intersect plan with scope; anything outside becomes `denied`     (M3-05)
-    # 4. Retrieve                       retrieval.gateway.search          (M2-07)
-    # 5. Answer, verify citations       chat.answering.answer_from_chunks (M3-04)
-    # 6. Write the audit event in the same transaction                    (M3-07)
-    raise NotImplementedError("Card M3-05")
+class ChatFailed(Exception):
+    """The model failed after retrieval. The audit event is already committed."""
+
+
+def answer_question(
+    db: Session,
+    llm: LLM,
+    principal: Principal,
+    request: ChatRequest,
+    *,
+    now: datetime | None = None,
+    deadline: float | None = None,
+) -> ChatResponse:
+    scope = scope_for(db, principal, now)
+    pools = describe_pools(*_registered_pools(db))
+    planned = plan_question(llm, request.question, pools, metrics={}, deadline=deadline)
+
+    denied = sorted(
+        (department, source_type)
+        for department, source_type in suggested_pools(planned.plan, pools)
+        if not scope.allows(department, source_type, Sensitivity.INTERNAL)
+    )
+    targets = [_targets(scope, q) for q in planned.plan.sub_queries]
+    searched = frozenset().union(*(searchable_pools(scope, t) for t in targets))
+    found = [
+        search(db, scope, q.query, target, k=MAX_CHUNKS)
+        for q, target in zip(planned.plan.sub_queries, targets, strict=True)
+        if target is None or target
+    ]
+    chunks = _merge(found)
+
+    event = {
+        "question": request.question,
+        "pools_searched": sorted(searched, key=_pool_order),
+        "pools_denied": [
+            Pool(department=d, source_type=t, sensitivity=s)
+            for d, t in denied
+            for s in (Sensitivity.INTERNAL, Sensitivity.RESTRICTED)
+            if not scope.allows(d, t, s)
+        ],
+        "chunks_retrieved": [_ref(c) for c in chunks],
+        "departments": sorted({principal.department} | {d for d, _ in denied}),
+    }
+    detail = {"fell_back": planned.fell_back, "sub_queries": len(planned.plan.sub_queries)}
+
+    if not chunks and denied:
+        status, text, sources, cited = (
+            "no_access",
+            to_markdown([Segment("text", NO_ACCESS)]),
+            [],
+            [],
+        )
+    else:
+        try:
+            checked = answer_from_chunks(llm, request.question, chunks, [], deadline=deadline)
+        except LLMError as exc:
+            # Chunks already went to the model: keep a record of it, then fail the request.
+            _audit(db, principal, scope, event, [], detail | {"status": "failed"})
+            db.commit()
+            log.warning("chat answer failed", extra={"error": type(exc).__name__})
+            raise ChatFailed from None
+        status, text, sources, cited = (
+            checked.status,
+            checked.text,
+            checked.sources,
+            checked.cited,
+        )
+
+    _audit(db, principal, scope, event, cited, detail | {"status": status})
+    db.commit()
+    return ChatResponse(
+        conversation_id=request.conversation_id or str(uuid.uuid4()),
+        answer=text,
+        sources=sources,
+        denied=[DeniedPool(department=d, source_type=t) for d, t in denied],
+        status=status,
+    )
+
+
+def _registered_pools(db: Session) -> tuple[dict[str, str], list[tuple[str, SourceType]]]:
+    """Department names, and every (department, source type) that has a registered source."""
+    names = dict(db.execute(select(Department.id, Department.name)).tuples().all())
+    available = db.execute(select(Source.department_id, Source.source_type).distinct()).tuples()
+    return names, sorted(available.all())
+
+
+def _targets(scope: Scope, query: SubQuery) -> list[Pool] | None:
+    """The scope's pools a sub-query may search: None (the whole scope) when it names no
+    department or source type, otherwise the matching pools, which may be none at all."""
+    if query.department is None and query.source_type is None:
+        return None
+    return [
+        pool
+        for pool in scope.pools
+        if query.department in (None, pool.department)
+        and query.source_type in (None, pool.source_type)
+    ]
+
+
+def _merge(lists: Sequence[list[RetrievedChunk]]) -> list[RetrievedChunk]:
+    """The best of each list in turn, without repeats, up to MAX_CHUNKS."""
+    merged: dict[str, RetrievedChunk] = {}
+    for rank in zip_longest(*lists):
+        for chunk in rank:
+            if chunk is not None and chunk.chunk_id not in merged:
+                merged[chunk.chunk_id] = chunk
+    return list(merged.values())[:MAX_CHUNKS]
+
+
+def _ref(chunk: RetrievedChunk) -> ChunkRef:
+    return ChunkRef(
+        chunk_id=chunk.chunk_id,
+        document_id=chunk.document_id,
+        department=chunk.department,
+        source_type=chunk.source_type,
+        sensitivity=chunk.sensitivity,
+    )
+
+
+def _pool_order(pool: Pool) -> tuple[str, str, str]:
+    return pool.department, pool.source_type.value, pool.sensitivity.value
+
+
+def _audit(
+    db: Session,
+    principal: Principal,
+    scope: Scope,
+    event: dict,
+    cited: Iterable[RetrievedChunk],
+    detail: dict,
+) -> None:
+    cited = list(cited)
+    used = sorted({c.pool for c in cited}, key=_pool_order)
+    record(
+        db,
+        AuditEventCreate.by(
+            principal,
+            "chat",
+            **event,
+            pools_used=used,
+            chunks_cited=[_ref(c) for c in cited],
+            grant_ids=sorted(scope.grants_for(used)),
+            detail=detail,
+        ),
+    )
