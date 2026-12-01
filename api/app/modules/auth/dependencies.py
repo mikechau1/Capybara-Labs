@@ -16,6 +16,8 @@ log = logging.getLogger(__name__)
 # pick its own, such as "none" or HS256 with the public key used as the secret.
 ALGORITHMS = ["RS256"]
 ADMIN_ROLE = "app-admin"
+# The `code` of the 401 for an expired access token. The UI checks for it (ui/app.py).
+TOKEN_EXPIRED = "token_expired"
 _DEPARTMENT_ROLES = {role.value for role in Role}
 
 
@@ -63,8 +65,8 @@ def _oidc_principal(
     return _principal_from_claims(claims)
 
 
-def _unauthorized(detail: str) -> ApiError:
-    return ApiError(401, detail, headers={"WWW-Authenticate": "Bearer"})
+def _unauthorized(detail: str, code: str | None = None) -> ApiError:
+    return ApiError(401, detail, code=code, headers={"WWW-Authenticate": "Bearer"})
 
 
 def _bearer_token(authorization: str | None) -> str:
@@ -89,7 +91,9 @@ def _verified_claims(token: str, settings: Settings, jwks: jwt.PyJWKClient) -> d
         log.error("Cannot fetch signing keys from %s: %s", settings.oidc_jwks_url, exc)
         raise ApiError(503, "The sign-in service is unreachable. Try again shortly.") from exc
     except jwt.ExpiredSignatureError as exc:
-        raise _unauthorized("Your session has expired. Log in again.") from exc
+        # Its own code, so the UI offers a fresh login only when one would actually help.
+        # Every other 401 (wrong issuer, audience or key) keeps failing after a new login.
+        raise _unauthorized("Your session has expired. Log in again.", TOKEN_EXPIRED) from exc
     except jwt.PyJWTError as exc:
         # The reason goes to the log, never to the caller.
         log.info("Rejected access token: %s", exc)
