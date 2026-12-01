@@ -143,3 +143,11 @@ class AuditEvent(AuditEventCreate):
     # The X-Request-ID of the request (card M1-03), linking the event to its log lines. A caller
     # may choose its own request ID, so treat this as a lookup aid, not as proof.
     request_id: str | None = None
+
+
+class AuditEventView(AuditEvent):
+    """An event as GET /audit returns it (card M4-03): for a department owner, trimmed to their
+    department's part (audit/reader.py), plus the titles of the documents its chunks belong to,
+    so the page can name them. Never chunk text."""
+
+    document_titles: dict[UUID, str] = {}

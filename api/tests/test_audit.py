@@ -224,11 +224,6 @@ def test_event_types_match_the_database_check(db: Session):
     assert _check_values(db, "audit_events", "type") == set(EVENT_TYPES)
 
 
-def test_the_audit_api_is_still_card_m4_03(client):
-    response = client.get("/api/v1/audit", headers={"X-Dev-User": "app.admin"})
-    assert response.status_code == 501
-
-
 # Second review: the privilege layer itself, not only the triggers
 
 
