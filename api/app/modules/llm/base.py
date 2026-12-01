@@ -11,15 +11,21 @@ itself; the model gets no tools:
 - `answer`: question + the retrieved chunks (numbered [1], [2], ...) + earlier turns -> answer
   text that cites those numbers.
 
-What the planner may see: pool names, and a short fixed description per pool written by
-developers in code (e.g. "Finance tickets: payment and vendor issues"). Never text from source
+What the planner may see: pool names, and a short description per pool built by
+`chat.planner.describe_pools` from the department's display name and a fixed phrase per source
+type (e.g. "Finance tickets: requests, issues and their status"). Never text from source
 registrations, documents or any other company content, and never anything about sensitivity:
 one pool name covers all sensitivities, so whatever describes it is shown to every user.
 
-Pools are named "<department>/<source type>", e.g. "finance/tickets" (see `pool_key`). A pool
-name is "in scope" for M3-05 if the user can read that department's source type at any
-sensitivity (so a user with only public Finance tickets gets no denial notice for restricted
-ones; M3-05 decides whether that is right).
+Pools are named "<department>/<source type>", e.g. "finance/tickets" (see `pool_key`).
+
+Open decision for M3-05 (team): which suggested pools count as denied. Under M2-02's baseline
+everyone reads the public part of every department's every source type, so "denied if the
+user can't read the pool at any sensitivity" would never deny anything, and the "You don't
+have access to Finance tickets" notice could never show. The likely rule: a suggested pool
+is denied at the sensitivities above what the user may read ("You can't see internal and
+restricted Finance tickets"). Until that is decided, the reason for showing the planner every
+pool stands but is not yet delivered.
 
 Adapters (card M3-02) must turn model replies into `Plan` / `DraftAnswer` with `parse_plan` and
 `parse_answer`, so a malformed reply always becomes `LLMBadOutput`, and must never put model
@@ -30,11 +36,13 @@ each against the chunks actually sent. `cited` is only the model's own claim, a 
 it alone. What an adapter sends for `answer` is built by `llm/prompts.py` (`answer_prompt`).
 """
 
+import math
 import re
 from collections.abc import Iterable
 from typing import Any, Literal, Protocol
 
 from pydantic import BaseModel, Field, ValidationError
+from pydantic_core import from_json
 
 from app.modules.retrieval.gateway import RetrievedChunk
 from app.shared.types import SourceType
@@ -65,8 +73,9 @@ class SubQuery(BaseModel):
 
 
 class Plan(BaseModel):
-    # At least one; at most three is the planner's rule to apply (card M3-03).
-    sub_queries: list[SubQuery] = Field(min_length=1)
+    # At least one. At most ten from any reply (the planner allows three after merging
+    # repeats), so a runaway reply can't cost time downstream.
+    sub_queries: list[SubQuery] = Field(min_length=1, max_length=10)
     metric: str | None = None  # name of a predefined ticket metric (card M4-08)
     metric_params: dict[str, str] = {}
 
@@ -105,18 +114,28 @@ class LLMBadOutput(LLMError):
 
 
 def parse_plan(raw: str | dict[str, Any], pool_names: Iterable[str] | None = None) -> Plan:
-    """A provider's reply (JSON text or a parsed dict) as a Plan, or LLMBadOutput.
+    """A provider's reply (JSON text, possibly in one ```json fence, or a parsed dict) as a
+    Plan, or LLMBadOutput.
+
+    Models spell "any" and names loosely, and one slip would throw the whole plan away, so
+    before checking: a department, source type or metric that is "", "null", "none", "any",
+    "all" or "*" means none/any; names are matched without case or surrounding spaces;
+    "ticket", "doc", "documents" and the like are the source types they mean; a pool name
+    ("finance/tickets") given as the department fills in the source type; metric_params null
+    is {} and number or true/false values are text. JSON with words around it, or in a fence,
+    is found.
 
     Pass `pool_names` (the keys of the `pool_descriptions` the model was given): a sub-query
     naming a department, or a department and source type, that isn't among them was invented
     by the model, so the plan is refused instead of becoming a spurious "no access" notice.
     """
+    # Outside the try: a malformed pool name is the caller's bug (ValueError), not bad output.
+    known = {split_pool_key(name)[0] for name in pool_names or ()}
     try:
         if isinstance(raw, str):
-            plan = Plan.model_validate_json(raw)
-        else:
-            plan = Plan.model_validate(raw)
-    except ValidationError:
+            raw = _json_of(raw)
+        plan = Plan.model_validate(_loosely_spelled(raw, known))
+    except (ValidationError, ValueError):
         raise LLMBadOutput("the model's plan was not in the expected shape") from None
     if pool_names is not None:
         known = {split_pool_key(name) for name in pool_names}
@@ -135,6 +154,83 @@ def parse_plan(raw: str | dict[str, Any], pool_names: Iterable[str] | None = Non
 _JSON_FENCE = re.compile(
     r"```[ \t]*(?:json)?[ \t]*\r?\n(.*)\r?\n[ \t]*```", re.DOTALL | re.IGNORECASE
 )
+
+
+_ANY = frozenset({"", "null", "none", "any", "all", "*"})
+# Source-type spellings models use for the three kinds.
+_SOURCE_TYPE_ALIASES = {
+    "ticket": "tickets",
+    "issue": "tickets",
+    "issues": "tickets",
+    "doc": "docs",
+    "document": "docs",
+    "documents": "docs",
+    "documentation": "docs",
+    "chat": "discord",
+    "discord channel": "discord",
+}
+
+
+def _json_of(reply: str) -> object:
+    """A reply's JSON: as it is, or else the outermost {...} in it, which covers a ```json
+    fence, a leading BOM and words around it ("Here is the plan: {...}"). pydantic's parser,
+    so very deep nesting is a ValueError, never a RecursionError."""
+    try:
+        return from_json(reply)
+    except ValueError:
+        pass
+    # From the first "{" to the last "}": found in linear time (a regex for it is quadratic on
+    # a runaway reply of many "{" and no "}").
+    start, end = reply.find("{"), reply.rfind("}")
+    if start < 0 or end < start:
+        raise ValueError("no JSON object in the reply")
+    return from_json(reply[start : end + 1])
+
+
+def _loosely_spelled(raw: object, departments: set[str]) -> object:
+    """`raw` with the spellings `parse_plan` tolerates turned into the exact ones. A word for
+    "any" that is also one of `departments` (a department called "all") stays that department."""
+    if not isinstance(raw, dict) or not isinstance(raw.get("sub_queries"), list):
+        return raw
+    sub_queries = []
+    for item in raw["sub_queries"]:
+        if isinstance(item, dict):
+            item = dict(item)
+            for field in ("department", "source_type"):
+                if isinstance(item.get(field), str):
+                    value = item[field].strip().lower()
+                    taken = field == "department" and value in departments
+                    if field == "source_type":
+                        value = _SOURCE_TYPE_ALIASES.get(value, value)
+                    item[field] = None if value in _ANY and not taken else value
+            department = item.get("department")
+            if isinstance(department, str) and "/" in department:
+                department, _, source_type = department.partition("/")
+                if item.get("source_type") in (None, source_type):
+                    item["department"], item["source_type"] = department, source_type
+        sub_queries.append(item)
+    plan = {**raw, "sub_queries": sub_queries}
+    metric = plan.get("metric")
+    if isinstance(metric, str):
+        metric = metric.strip().lower()
+        plan["metric"] = None if metric in _ANY else metric
+    params = plan.get("metric_params")
+    if params is None:
+        plan["metric_params"] = {}
+    elif isinstance(params, dict):
+        # Numbers and true/false as the text M4-08 parses; anything else stays and is refused.
+        plan["metric_params"] = {key: _as_text(value) for key, value in params.items()}
+    return plan
+
+
+def _as_text(value: object) -> object:
+    """A metric parameter as text: true/false, and numbers as written; inf and nan become ""
+    (a blank value, so the metric is dropped). Anything else is returned as it is."""
+    if isinstance(value, bool):
+        return str(value).lower()
+    if isinstance(value, float) and not math.isfinite(value):
+        return ""
+    return str(value) if isinstance(value, int | float) else value
 
 
 def parse_answer(raw: str | dict[str, Any]) -> DraftAnswer:
