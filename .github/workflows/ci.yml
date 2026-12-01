@@ -1,6 +1,7 @@
 # Card M1-08 owns this file. Lint and test every pull request.
-# The job names (lint, test-api, test-ui) are the required checks in branch protection on
-# main and skeleton. Renaming a job means updating those settings too, or merges get stuck.
+# The job names (lint, test-api, test-ui) are the required checks in the "Required CI checks"
+# ruleset on main and skeleton (Settings > Rules > Rulesets). Renaming a job means updating that
+# ruleset too, or every pull request waits forever for a check that never reports.
 # TODO(M2-08): make the leakage suite a required check.
 name: CI
 
@@ -9,10 +10,11 @@ on:
   push:
     branches: [main, skeleton]
 
-# A new push to a pull request cancels the run still going for its previous commit.
+# A new push to a pull request cancels the run still going for its previous commit. Runs for
+# pushes to main and skeleton are never cancelled, so every merge gets a full result.
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -22,8 +24,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - run: pip install ruff==0.17.5
@@ -51,12 +53,15 @@ jobs:
       # Fail instead of skipping if the database tests cannot reach Postgres.
       REQUIRE_TEST_DB: "1"
       DATABASE_URL: postgresql+psycopg://capybara:capybara@localhost:5432/capybara
+      # Alembic connects as the database owner. Branches that split the API's role from the
+      # owner's (M3-07) read only this one; branches that don't ignore it.
+      MIGRATION_DATABASE_URL: postgresql+psycopg://capybara:capybara@localhost:5432/capybara
     defaults:
       run:
         working-directory: api
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
           cache: pip
@@ -66,7 +71,10 @@ jobs:
         run: alembic upgrade head
       - name: Models and migrations match (fails if a model changed without a migration)
         run: alembic check
-      - run: pytest -q
+      # Runs even if a migration step failed, so their failure never hides the test results.
+      - name: Tests
+        if: ${{ !cancelled() }}
+        run: pytest -q
 
   test-ui:
     runs-on: ubuntu-latest
@@ -75,8 +83,8 @@ jobs:
       run:
         working-directory: ui
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
           cache: pip
