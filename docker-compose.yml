@@ -99,6 +99,25 @@ services:
       retries: 5
       start_period: 10s
 
+  # Runs ingestion for every registered source every SYNC_INTERVAL_SECONDS (default 300), on
+  # its own so a slow source never holds up the API (card M4-10). Same image, settings and
+  # seed folder as the api. "Sync now" on the Sources page runs in the api instead; the
+  # source lock keeps the two from running one source at the same time.
+  scheduler:
+    build: ./api
+    command: ["python", "-m", "app.modules.sources.scheduler"]
+    env_file:
+      - path: .env
+        required: false
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    volumes:
+      - ./seed:/seed:ro
+    restart: unless-stopped
+
   ui:
     build: ./ui
     env_file:

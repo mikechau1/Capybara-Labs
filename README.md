@@ -99,7 +99,8 @@ docker compose run --rm api python -m app.modules.sources.cli --all
 - The demo's Discord sources replay a saved copy of the demo server (`seed/discord/`), so no bot token is needed. To connect a live server, see [docs/discord-setup.md](docs/discord-setup.md).
 - `--source finance-docs` runs one source; `--full` ignores the stored cursor and fetches everything again.
 - It prints one line per source and exits 1 if any failed. Running it again reads only files that changed.
-- Later sources are registered on the Sources page (card M4-10).
+- After that you don't need to run it yourself. The `scheduler` service runs the same thing every five minutes (`SYNC_INTERVAL_SECONDS` in `.env`). One failing source doesn't stop the others.
+- The **Sources** page shows each source's item count, last sync and last error, for department owners (their own department) and app admins (everything). **Sync now** brings one source up to date straight away. A source is never synced twice at the same time, whether by the scheduler or by Sync now.
 
 Without Docker, run the same commands from `api/` with your virtual environment active. Set `DATABASE_URL` to `postgresql+psycopg://capybara:capybara@localhost:5432/capybara`, and `EMBEDDER=fake` unless you installed the `embeddings` extra.
 

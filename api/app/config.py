@@ -28,6 +28,9 @@ class Settings(BaseSettings):
     # never stored in a source's config. Sources that replay a saved copy don't need it.
     discord_bot_token: str = Field(default="", repr=False)
     discord_api_base: str = "https://discord.com/api/v10"
+    # How often the scheduler service runs `ingest --all` (card M4-10), from the start of one run
+    # to the start of the next. At least 10 s: each run re-reads every source.
+    sync_interval_seconds: int = Field(default=300, ge=10)
 
     @field_validator("log_level", mode="before")
     @classmethod
