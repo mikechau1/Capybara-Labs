@@ -89,8 +89,8 @@ def test_errors_are_logged_with_their_status(client, caplog):
 
 def test_stub_endpoints_are_not_logged_as_errors(client, caplog):
     caplog.set_level(logging.INFO)
-    # 501 until M4-04
-    client.get("/api/v1/access-requests/mine", headers={"X-Dev-User": "eng.owner"})
+    # 501 until M4-03
+    client.get("/api/v1/audit", headers={"X-Dev-User": "eng.owner"})
 
     [record] = _request_records(caplog)
     assert record.status == 501
@@ -126,9 +126,9 @@ def test_log_level_setting_accepts_lowercase():
 
 
 def test_stub_endpoint_error_shape(client):
-    response = client.get("/api/v1/access-requests/mine", headers={"X-Dev-User": "eng.owner"})
+    response = client.get("/api/v1/audit", headers={"X-Dev-User": "eng.owner"})
     body = assert_error_shape(response, 501, "not_implemented")
-    assert "M4-04" in body["detail"]
+    assert "M4-03" in body["detail"]
 
 
 def test_auth_error_shape(client):
