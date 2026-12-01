@@ -12,10 +12,13 @@ from core import auth, config
 
 
 class ApiError(Exception):
-    def __init__(self, status_code: int, detail: str) -> None:
+    def __init__(self, status_code: int, detail: str, code: str = "") -> None:
         super().__init__(detail)
         self.status_code = status_code  # 0 means the API could not be reached
         self.detail = detail
+        # The API's stable word for the error, such as "token_expired" (api/app/shared/errors.py).
+        # Empty when the API couldn't be reached or didn't answer in its own error shape.
+        self.code = code
 
     @property
     def not_built_yet(self) -> bool:
@@ -42,8 +45,12 @@ def _request(method: str, path: str, **kwargs: Any) -> Any:
 
     if response.is_error:
         try:
-            detail = response.json().get("detail", response.text)
+            body = response.json()
         except ValueError:
-            detail = response.text
-        raise ApiError(response.status_code, str(detail))
+            body = None
+        if not isinstance(body, dict):
+            raise ApiError(response.status_code, response.text)
+        raise ApiError(
+            response.status_code, str(body.get("detail", response.text)), str(body.get("code", ""))
+        )
     return response.json()
