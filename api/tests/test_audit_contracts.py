@@ -503,7 +503,7 @@ def test_printed_upgrade_sql_runs_on_an_empty_database(scratch_engine):  # noqa:
     with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
         raw = conn.connection.driver_connection  # no placeholder parsing, as with psql
         raw.execute(sql)
-        assert conn.scalar(text("SELECT version_num FROM alembic_version")) == "0004"
+        assert conn.scalar(text("SELECT version_num FROM alembic_version")) == "0005"
         conn.execute(
             text(
                 "INSERT INTO audit_events (type, user_id, user_department, user_role)"
