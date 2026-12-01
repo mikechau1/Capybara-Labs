@@ -244,8 +244,11 @@ def test_active_grants_for_a_user_skip_grants_meant_for_others(db: Session):
     assert len(active_grants(db, now)) == 5
 
 
-def test_revoke_endpoint_rejects_an_id_that_is_not_a_uuid(client):
-    response = client.post("/api/v1/grants/not-a-uuid/revoke", headers={"X-Dev-User": "fin.owner"})
+def test_revoke_endpoint_rejects_an_id_that_is_not_a_uuid(db_client):
+    # The endpoint reads the database since card M4-01, so it needs the client that has one.
+    response = db_client.post(
+        "/api/v1/grants/not-a-uuid/revoke", headers={"X-Dev-User": "fin.owner"}
+    )
     assert response.status_code == 422
 
 

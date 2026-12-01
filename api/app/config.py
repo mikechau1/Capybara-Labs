@@ -17,7 +17,8 @@ class Settings(BaseSettings):
     oidc_issuer: str = ""
     oidc_audience: str = ""
     oidc_jwks_url: str = ""  # where the API fetches Keycloak's signing keys
-    database_url: str = ""
+    database_url: str = ""  # the API's limited login
+    migration_database_url: str = ""  # the owner, for Alembic only (required there)
     llm_provider: Literal["stub"] = "stub"  # card M3-02 adds the real provider
     # "local" runs all-MiniLM-L6-v2 on the CPU; "fake" is a deterministic stand-in (card M2-03).
     embedder: Literal["local", "fake"] = "local"
