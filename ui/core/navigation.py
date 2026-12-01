@@ -1,6 +1,9 @@
 """Which pages exist and who sees them. Add a page with one line in PAGES.
 
 Hiding a page is a convenience only: the API still enforces every permission.
+
+The inbox's title carries its pending count for owners, e.g. "Access requests inbox (2)"
+(card M4-05). If the count can't be read, the plain title shows: the menu never fails.
 """
 
 from collections.abc import Callable
@@ -8,6 +11,7 @@ from dataclasses import dataclass
 
 import streamlit as st
 
+from core import api_client
 from views import access_inbox, audit, chat, home, my_requests, policies, sources
 
 
@@ -66,12 +70,29 @@ def visible_pages(me: dict) -> list[PageSpec]:
     return [page for page in PAGES if page.visible_to(me)]
 
 
+def pending_count() -> int | None:
+    """Requests waiting in the caller's inbox, or None when that can't be read."""
+    try:
+        requests = api_client.get("/access-requests/inbox")
+    except (api_client.ApiError, ValueError):  # ValueError: a reply that isn't JSON
+        return None
+    if not isinstance(requests, list):
+        return None
+    return sum(1 for r in requests if isinstance(r, dict) and r.get("status") == "pending")
+
+
+def page_title(spec: PageSpec) -> str:
+    if spec.key == "access_inbox" and (count := pending_count()):
+        return f"{spec.title} ({count})"
+    return spec.title
+
+
 def build_navigation(me: dict):
     sections: dict[str, list] = {}
     for spec in visible_pages(me):
         page = st.Page(
             spec.render,
-            title=spec.title,
+            title=page_title(spec),
             icon=spec.icon,
             url_path=spec.key,
             default=spec.key == "home",

@@ -1,14 +1,33 @@
-"""Access requests inbox for department owners. Card M4-05 owns this file."""
+"""Access requests inbox for department owners. Card M4-05 owns this file.
+
+The API (card M4-04) lists the pending requests for the owner's department, oldest first, and
+decides who may approve or deny; the page shows its refusals in its words (already decided,
+your own request, another department's).
+
+Approving creates a grant for that one user. The approve form chooses the highest label they
+may read (internal by default) and the last day (30 days from today by default; an approval
+always ends) and says in plain words what becomes readable, with the Policies page's sentence
+(views/policies.py, card M4-02). It counts from the requester's next question. Denying takes an
+optional reason; the requester can't ask for the same thing again for 7 days.
+"""
+
+from datetime import UTC, date, datetime, time, timedelta
 
 import streamlit as st
 
 from components.common import dev_label, show_api_error
 from core import api_client
+from views.policies import LEVELS, describe_grant
+
+DEFAULT_DAYS = 30
+MAX_NOTE = 1000
 
 
 def render() -> None:
     st.title("Access requests inbox")
     dev_label("M4-05")
+    if flash := st.session_state.pop("inbox_flash", None):
+        st.success(flash)
     try:
         requests = api_client.get("/access-requests/inbox")
     except api_client.ApiError as err:
@@ -16,20 +35,77 @@ def render() -> None:
         return
 
     pending = [r for r in requests if r["status"] == "pending"]
+    if not pending:
+        st.caption("Nothing waiting for a decision.")
+        return
     st.caption(f"{len(pending)} waiting for a decision")
     for req in pending:
         _render_request(req)
 
 
 def _render_request(req: dict) -> None:
+    rid = req["id"]
     with st.container(border=True):
         st.markdown(
-            f"**{req['requester_id']}** ({req['requester_department']}, {req['requester_role']}) "
-            f"asks for **{req['department'].title()} {req['source_type']}**"
+            f"**{req['requester_id']}** ({req['requester_department'].title()}, "
+            f"{req['requester_role']}) asks for **{req['department'].title()} "
+            f"{req['source_type']}**"
         )
-        st.write(req["justification"])
+        st.text(req["justification"])  # the requester's own words: never markdown
+        st.caption(f"Asked {_day(req['created_at'])}")
+
         # ---- REGION: approve form ----
-        # TODO(M4-05): choose max sensitivity (default internal) and expiry (default 30 days),
-        # state plainly what becomes readable, then POST /access-requests/{id}/approve.
+        level = st.selectbox(
+            "Up to which label",
+            list(LEVELS),
+            format_func=lambda s: f"{s.title()} or below",
+            key=f"approve-level-{rid}",
+        )
+        last_day = st.date_input(
+            "Until (end of that day, UTC)",
+            value=date.today() + timedelta(days=DEFAULT_DAYS),
+            min_value=date.today(),
+            key=f"approve-until-{rid}",
+        )
+        grant = {
+            "grantee_user_id": req["requester_id"],
+            "source_type": req["source_type"],
+            "max_sensitivity": level,
+            "expires_at": datetime.combine(last_day, time(23, 59, 59), tzinfo=UTC).isoformat(),
+        }
+        st.info(describe_grant(grant, req["department"]), icon=":material/visibility:")
+        note = st.text_input(
+            "Note to the requester (optional)", max_chars=MAX_NOTE, key=f"approve-note-{rid}"
+        )
+        if st.button("Approve", type="primary", key=f"approve-{rid}"):
+            body = {k: grant[k] for k in ("max_sensitivity", "expires_at")}
+            _decide(req, "approve", body | {"note": note.strip() or None})
+
         # ---- REGION: deny form ----
-        # TODO(M4-05): optional reason, then POST /access-requests/{id}/deny.
+        with st.expander("Deny"):
+            reason = st.text_area("Reason (optional)", max_chars=MAX_NOTE, key=f"deny-note-{rid}")
+            if st.button("Deny request", key=f"deny-{rid}"):
+                _decide(req, "deny", {"note": reason.strip() or None})
+
+
+def _decide(req: dict, action: str, body: dict) -> None:
+    try:
+        api_client.post(f"/access-requests/{req['id']}/{action}", json=body)
+    except api_client.ApiError as err:
+        if err.not_built_yet or err.status_code == 0:
+            show_api_error(err)
+        else:
+            st.error(err.detail)  # the API's own words: already decided, not yours to decide...
+        return
+    who = req["requester_id"]
+    st.session_state["inbox_flash"] = (
+        f"Approved. {who} can read it from their next question."
+        if action == "approve"
+        else f"Denied. {who} can't ask for this again for 7 days."
+    )
+    st.rerun()
+
+
+def _day(value: str) -> str:
+    parsed = datetime.fromisoformat(value)
+    return f"{parsed.day} {parsed:%B %Y}"
