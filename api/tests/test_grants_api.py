@@ -120,7 +120,10 @@ def test_only_owners_create_grants(api: TestClient, db: Session, username: str):
 
 @pytest.mark.parametrize(
     ("username", "department", "user_id"),
-    [("fin.owner", "finance", "dev-fin-owner"), ("eng.owner", "engineering", "dev-eng-owner")],
+    [
+        ("fin.owner", "finance", DEV_USERS["fin.owner"].user_id),
+        ("eng.owner", "engineering", DEV_USERS["eng.owner"].user_id),
+    ],
 )
 def test_an_owner_creates_a_grant_for_their_own_department(
     api: TestClient, db: Session, username: str, department: str, user_id: str
@@ -143,17 +146,17 @@ def test_an_owner_creates_a_grant_for_their_own_department(
 
 def test_the_owning_department_and_creator_cannot_be_chosen(api: TestClient, db: Session):
     """An owner can't create a grant over another department's data by naming it."""
-    body = G1 | {"owning_department": "engineering", "created_by": "dev-eng-owner"}
+    body = G1 | {"owning_department": "engineering", "created_by": DEV_USERS["eng.owner"].user_id}
 
     response = api.post(GRANTS, json=body, headers=as_user("fin.owner"))
 
     assert response.status_code == 201
     [row] = db.scalars(select(models.Grant))
-    assert (row.owning_department, row.created_by) == ("finance", "dev-fin-owner")
+    assert (row.owning_department, row.created_by) == ("finance", DEV_USERS["fin.owner"].user_id)
 
 
 def test_a_grant_to_one_named_user_and_a_restricted_one_that_expires(api: TestClient):
-    named = {"grantee_user_id": "dev-eng-member", "source_type": "docs"}
+    named = {"grantee_user_id": DEV_USERS["eng.member"].user_id, "source_type": "docs"}
     restricted = G1 | {"max_sensitivity": "restricted", "expires_at": IN_30_DAYS}
 
     for body in [named | {"max_sensitivity": "internal"}, restricted]:
@@ -169,7 +172,7 @@ def test_a_grant_to_one_named_user_and_a_restricted_one_that_expires(api: TestCl
         G1 | {"max_sensitivity": "public"},  # public needs no grant
         {k: v for k, v in G1.items() if k != "source_type"},  # breadth not stated
         {k: v for k, v in G1.items() if k != "grantee_department"},
-        G1 | {"grantee_user_id": "dev-eng-member"},  # a role and a named user
+        G1 | {"grantee_user_id": DEV_USERS["eng.member"].user_id},  # a role and a named user
         G1 | {"expires_at": "2020-01-01T00:00:00+00:00"},  # already over
         G1 | {"expires_at": "2099-01-01T00:00:00"},  # no time zone
         G1 | {"grantee_min_role": "ceo"},
@@ -289,10 +292,10 @@ def test_creating_and_revoking_each_write_one_audit_event(api: TestClient, db: S
     assert api.post(_revoke(grant_id), headers=as_user("app.admin")).status_code == 200
     [revoked] = [e for e in _events(db) if e.id != created.id]
 
-    assert (created.type, created.user_id) == ("grant_created", "dev-fin-owner")
+    assert (created.type, created.user_id) == ("grant_created", DEV_USERS["fin.owner"].user_id)
     assert (created.user_department, created.user_role) == ("finance", "owner")
     assert created.user_is_admin is False
-    assert (revoked.type, revoked.user_id) == ("grant_revoked", "dev-admin")
+    assert (revoked.type, revoked.user_id) == ("grant_revoked", DEV_USERS["app.admin"].user_id)
     assert (revoked.user_department, revoked.user_is_admin) == ("engineering", True)
     for event in (created, revoked):
         # The owning department, so Finance's owner sees both on the audit page (M4-03), the
