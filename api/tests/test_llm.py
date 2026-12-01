@@ -38,6 +38,7 @@ POOLS = _pools("engineering", "finance")
 def _chunk(n: int, text: str = "Q4 vendor payments are on hold.", **fields) -> RetrievedChunk:
     values = {
         "chunk_id": f"c{n}",
+        "document_id": f"d{n}",
         "text": text,
         "document_title": f"Doc {n}",
         "department": "finance",
