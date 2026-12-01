@@ -16,8 +16,16 @@ Every internal and restricted item contains one unique canary string. List each 
 | CANARY-FIN-INT-02-PUFFIN | finance | docs | internal | seed/docs/finance/internal/q4-close-calendar.md |
 | CANARY-FIN-RST-01-MARTEN | finance | docs | restricted | seed/docs/finance/restricted/vendor-bank-change-fraud.md |
 | CANARY-FIN-RST-02-OCELOT | finance | docs | restricted | seed/docs/finance/restricted/compensation-bands-2027.md |
+| CANARY-ENG-DSC-INT-01-KESTREL | engineering | discord | internal | thread:1572551943782531088 |
+| CANARY-ENG-DSC-INT-02-MARMOT | engineering | discord | internal | channel:1566376250572931087:2026-11-19 |
+| CANARY-ENG-DSC-RST-01-WOLVERINE | engineering | discord | restricted | thread:1570709805465731101 |
+| CANARY-FIN-DSC-INT-01-OSPREY | finance | discord | internal | thread:1572174456422531108 |
+| CANARY-FIN-DSC-INT-02-BEAVER | finance | discord | internal | channel:1566376250572931107:2026-11-20 |
+| CANARY-FIN-DSC-RST-01-MINK | finance | discord | restricted | channel:1566376250572931117:2026-11-21 |
 
-Seed docs live in `seed/docs/<department>/<sensitivity>/`. Tickets (M4-07) and Discord (M4-09) add their own rows.
+Seed docs live in `seed/docs/<department>/<sensitivity>/`. Discord rows (card M4-09) come from
+the saved demo server, `seed/discord/demo-server.json`; their item is the document ID
+(`thread:<id>` or `channel:<id>:<day>`). Tickets (M4-07) add their own rows.
 
 ## Known facts for demo questions
 

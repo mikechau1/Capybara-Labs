@@ -582,10 +582,18 @@ def test_connectors_are_built_from_the_source_config(db: Session):
     assert isinstance(connector, DocsConnector) and connector.folder == "seed/docs/engineering"
 
     discord = make.source(db, source_type=SourceType.DISCORD)
-    discord.config = {"channel_ids": ["123", "456"]}
+    discord.config = {
+        "guild_id": "1",
+        "channels": {"123": {"sensitivity": "internal"}, "456": {}},
+        "replay": "seed/discord/demo-server.json",
+    }
     built = pipeline.connector_for(discord)
     assert isinstance(built, DiscordConnector)
-    assert built.allowed_channel_ids == ["123", "456"]
+    assert built.guild_id == "1"
+    assert {k: r.sensitivity for k, r in built.channels.items()} == {
+        "123": Sensitivity.INTERNAL,
+        "456": None,
+    }
 
 
 def test_a_source_missing_its_config_fails_with_a_clear_message(db: Session):

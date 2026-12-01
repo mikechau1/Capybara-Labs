@@ -46,7 +46,7 @@ from sqlalchemy.orm import Session
 
 from app.db import get_engine
 from app.modules.sources import chunking
-from app.modules.sources.connectors.base import Connector, SourceItem
+from app.modules.sources.connectors.base import Connector, ConnectorError, SourceItem
 from app.modules.sources.models import Chunk, Document, Source
 from app.shared.embeddings import Embedder, get_embedder
 from app.shared.types import Sensitivity, SourceType
@@ -124,7 +124,7 @@ def connector_for(source: Source) -> Connector:
         if source.source_type == SourceType.TICKETS:
             return TicketsConnector()
         if source.source_type == SourceType.DISCORD:
-            return DiscordConnector(allowed_channel_ids=list(config["channel_ids"]))
+            return DiscordConnector.from_config(config)
     except KeyError as missing:
         raise IngestError(
             f"source {source.name!r} has no {missing.args[0]!r} in its config"
@@ -513,10 +513,11 @@ def _set_status(db: Session, source: Source, status: str, *, error: str | None =
 def safe_error(exc: BaseException) -> str:
     """A short description of a failure that can be shown on the sources page (card M4-10).
 
-    Only our own messages are passed through. Anything else (a connector's parse error, a
-    database error) might quote document text, so only its type is kept; the logs say more.
+    Only our own messages are passed through, and connectors' `ConnectorError`s, which promise
+    to hold no document text. Anything else (a parse error, a database error) might quote
+    document text, so only its type is kept; the logs say more.
     """
-    if isinstance(exc, (IngestError, NotImplementedError)):
+    if isinstance(exc, (IngestError, ConnectorError, NotImplementedError)):
         return str(exc)[:_MAX_ERROR]
     return f"{type(exc).__name__} (details in the ingest logs)"
 

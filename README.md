@@ -80,7 +80,7 @@ AUTH_MODE=dev streamlit run app.py
 
 ### Loading company data
 
-With the stack running, register the demo company's sources (card M2-06), then ingest them (cards M2-04, M2-05):
+With the stack running, register the demo company's sources (card M2-06), then ingest them (cards M2-04, M2-05, M4-09):
 
 ```bash
 docker compose run --rm api python -m app.modules.sources.seed
@@ -88,6 +88,7 @@ docker compose run --rm api python -m app.modules.sources.cli --all
 ```
 
 - Ingestion reads every registered source and fills the search tables. The seed docs come from `seed/docs/`, which Compose mounts into the API container.
+- The demo's Discord sources replay a saved copy of the demo server (`seed/discord/`), so no bot token is needed. To connect a live server, see [docs/discord-setup.md](docs/discord-setup.md).
 - `--source finance-docs` runs one source; `--full` ignores the stored cursor and fetches everything again.
 - It prints one line per source and exits 1 if any failed. Running it again reads only files that changed.
 - Later sources are registered on the Sources page (card M4-10).

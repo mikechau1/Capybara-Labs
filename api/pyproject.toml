@@ -17,6 +17,7 @@ dependencies = [
   "pgvector==0.5.1",  # vector column type for embeddings (card M2-01)
   "pyjwt[crypto]==2.15.1",  # validates Keycloak access tokens (card M1-06)
   "pypdf==7.0.1",  # reads PDF files in the docs connector (card M2-05)
+  "httpx==0.28.1",  # calls the Discord API in the Discord connector (card M4-09)
 ]
 
 [project.optional-dependencies]

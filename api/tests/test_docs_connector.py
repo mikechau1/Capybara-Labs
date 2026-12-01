@@ -341,7 +341,9 @@ def _ingest(db: Session, src: Source, connector: DocsConnector) -> pipeline.Inge
 
 def test_seed_docs_ingest_with_the_expected_labels(db: Session):
     seed(db)
-    sources = db.scalars(select(Source).order_by(Source.name)).all()
+    sources = db.scalars(
+        select(Source).where(Source.source_type == SourceType.DOCS).order_by(Source.name)
+    ).all()
     assert [s.name for s in sources] == ["engineering-docs", "finance-docs"]
 
     for src in sources:
@@ -356,7 +358,7 @@ def test_seed_docs_ingest_with_the_expected_labels(db: Session):
         assert doc.source_type == SourceType.DOCS
 
     # Every planted canary is searchable only in the pool the inventory says it belongs to.
-    for canary in read_inventory():
+    for canary in (c for c in read_inventory() if c.source_type == SourceType.DOCS):
         rows = db.execute(
             select(Chunk.department_id, Chunk.source_type, Chunk.sensitivity, Document.link)
             .join(Document, Document.id == Chunk.document_id)

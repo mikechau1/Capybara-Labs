@@ -3,13 +3,14 @@
 Run with:   python -m app.modules.sources.seed
 then:       python -m app.modules.sources.cli --all     (ingestion, cards M2-04 and M2-05)
 
-`seed` registers the two departments and one docs source per department. It doesn't load the
-documents: ingestion reads them from the folder each source points to, so seeded data goes
-through the same path, and gets the same labels, as real data.
+`seed` registers the two departments, and per department one docs source and one Discord
+source. It doesn't load the documents: ingestion reads them from where each source points, so
+seeded data goes through the same path, and gets the same labels, as real data.
 
-Safe to run again. It adds what is missing, fixes a seed source's folder, and changes
-nothing else. A source with a seed name but another department or type is refused, never
-relabelled: moving a source would move every document it already has.
+Safe to run again. It adds what is missing, puts back a seed source's settings (its folder, or
+its Discord channels), and changes nothing else. A source with a seed name but another
+department or type is refused, never relabelled: moving a source would move every document it
+already has.
 
 Seed files (for the docs connector, card M2-05):
 - `seed/docs/<department>/<sensitivity>/<name>.md`, each starting with front matter that
@@ -20,17 +21,29 @@ Seed files (for the docs connector, card M2-05):
   `seed/INVENTORY.md`; no public file holds one. `read_inventory()` parses that table for the
   leakage tests (card M2-08). `tests/test_seed.py` checks all of this.
 
+Discord seed sources (card M4-09) replay `seed/discord/demo-server.json`, a saved copy of the
+demo server, so the demo needs no bot token. `DISCORD_CHANNELS` says which channels each
+department's source reads, by name; their IDs come from that file. Their canaries are listed in
+`seed/INVENTORY.md` too, with the item's document ID. See docs/discord-setup.md.
+
 Paths are relative to the repo root. The API image holds only `api/`, so ingestion in
 Docker needs `seed/` mounted at the same relative place (cards M2-04 and M2-05).
 """
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.modules.sources.connectors.discord_snapshot import (
+    ANNOUNCEMENT,
+    FORUM,
+    TEXT,
+    load_snapshot,
+)
 from app.modules.sources.models import Department, Source
 from app.shared.types import Sensitivity, SourceType
 
@@ -42,17 +55,64 @@ CANARY = re.compile(r"\bCANARY-[A-Z0-9]+(?:-[A-Z0-9]+)+\b")
 DEPARTMENTS = {"engineering": "Engineering", "finance": "Finance"}
 
 
+DEMO_DISCORD = "seed/discord/demo-server.json"
+# The demo server's channels each department's Discord source reads, and their sensitivity.
+# Any other channel (#random, #access-approvals) is read by no source.
+DISCORD_CHANNELS = {
+    "engineering": {
+        "eng-general": Sensitivity.PUBLIC,
+        "eng-payments": Sensitivity.INTERNAL,
+        "eng-incidents": Sensitivity.RESTRICTED,
+    },
+    "finance": {
+        "fin-announcements": Sensitivity.PUBLIC,
+        "fin-ap-team": Sensitivity.INTERNAL,
+        "fin-leadership": Sensitivity.RESTRICTED,
+    },
+}
+
+
 @dataclass(frozen=True)
 class SeedSource:
     name: str
     department_id: str
     source_type: SourceType
-    folder: str  # relative to the repo root
+    config: dict[str, Any] = field(hash=False)  # folder paths are relative to the repo root
+
+
+def _docs_source(department_id: str) -> SeedSource:
+    return SeedSource(
+        f"{department_id}-docs",
+        department_id,
+        SourceType.DOCS,
+        {"folder": f"seed/docs/{department_id}"},
+    )
+
+
+def _discord_source(department_id: str) -> SeedSource:
+    snapshot = load_snapshot(REPO_ROOT / DEMO_DISCORD)
+    ids = {
+        c["name"]: c["id"]
+        for c in snapshot.channels.values()
+        if c["type"] in (TEXT, ANNOUNCEMENT, FORUM)
+    }
+    channels = {
+        ids[name]: {"sensitivity": label.value}
+        for name, label in DISCORD_CHANNELS[department_id].items()
+    }
+    return SeedSource(
+        f"{department_id}-discord",
+        department_id,
+        SourceType.DISCORD,
+        {"guild_id": snapshot.guild["id"], "channels": channels, "replay": DEMO_DISCORD},
+    )
 
 
 SOURCES = [
-    SeedSource("engineering-docs", "engineering", SourceType.DOCS, "seed/docs/engineering"),
-    SeedSource("finance-docs", "finance", SourceType.DOCS, "seed/docs/finance"),
+    _docs_source("engineering"),
+    _docs_source("finance"),
+    _discord_source("engineering"),
+    _discord_source("finance"),
 ]
 
 
@@ -86,7 +146,7 @@ def seed(db: Session) -> SeedResult:
                     department_id=spec.department_id,
                     source_type=spec.source_type,
                     default_sensitivity=None,
-                    config={"folder": spec.folder},
+                    config=dict(spec.config),
                 )
             )
             sources_added += 1
@@ -95,9 +155,11 @@ def seed(db: Session) -> SeedResult:
                 f"source {spec.name!r} exists as {row.department_id}/{row.source_type}, "
                 f"not {spec.department_id}/{spec.source_type}; rename or remove it first"
             )
-        elif row.config.get("folder") != spec.folder:
-            row.config["folder"] = spec.folder
-            sources_updated += 1
+        else:
+            stale = {k: v for k, v in spec.config.items() if row.config.get(k) != v}
+            for key, value in stale.items():
+                row.config[key] = value  # whole values: MutableDict sees top-level assignments
+            sources_updated += bool(stale)
     db.flush()
     return SeedResult(departments_added, sources_added, sources_updated)
 

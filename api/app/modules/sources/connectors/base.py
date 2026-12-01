@@ -30,6 +30,9 @@ Rules for connector authors:
 - `current_ids()` must list every item that still exists, including ones `fetch` skipped as
   unchanged. Anything missing from it is marked deleted and removed from search. If the source
   can't be read (folder missing, API down), raise: never return an empty or partial set.
+- Raise `ConnectorError` for problems an admin can fix (a missing folder, a refused token):
+  its message is shown on the Sources page, so it must never quote document text. Any other
+  exception is shown only by its type.
 """
 
 from collections.abc import Iterator
@@ -38,6 +41,13 @@ from datetime import datetime
 from typing import Protocol
 
 from app.shared.types import Sensitivity
+
+
+class ConnectorError(Exception):
+    """A connector can't read its source, for a reason that is safe to show to admins.
+
+    The message must name the problem (a folder, a channel ID, a status code) and never quote
+    document text: it is stored as the source's last error (card M4-10)."""
 
 
 @dataclass(frozen=True)

@@ -37,7 +37,7 @@ from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 
-from app.modules.sources.connectors.base import SourceItem
+from app.modules.sources.connectors.base import ConnectorError, SourceItem
 from app.shared.types import SENSITIVITY_RANK, Sensitivity
 
 log = logging.getLogger(__name__)
@@ -51,7 +51,7 @@ PDF_SUFFIXES = frozenset({".pdf"})
 _CURSOR_VERSION = 1
 
 
-class DocsFolderError(Exception):
+class DocsFolderError(ConnectorError):
     """The registered folder can't be used. The message holds no document text."""
 
 
