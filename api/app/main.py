@@ -28,7 +28,9 @@ ROUTERS = [auth_router, chat_router, policies_router, sources_router, audit_rout
 async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     # Connect once at startup (outside tests), so a privileged or wrong DATABASE_URL stops the
     # process here instead of failing every request while /health stays green.
-    if get_settings().environment != "test":
+    # No URL means no database on purpose (README "Without Docker"); the 501 stubs still work.
+    settings = get_settings()
+    if settings.environment != "test" and settings.database_url:
         get_engine()
     yield
 

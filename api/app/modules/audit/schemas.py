@@ -8,6 +8,7 @@ from pydantic import (
     AfterValidator,
     BaseModel,
     BeforeValidator,
+    ConfigDict,
     Field,
     StringConstraints,
     TypeAdapter,
@@ -79,6 +80,8 @@ class AuditEventCreate(BaseModel):
     `detail` is for ids and small facts (e.g. {"grant_id": ...}), never document text or
     answers: it is not trimmed per department on the audit page.
     """
+
+    model_config = ConfigDict(extra="forbid")  # a misspelt field is an error, not lost
 
     type: EventType
     user_id: Annotated[str, Field(min_length=1, max_length=255), AfterValidator(_no_nul_in_id)]

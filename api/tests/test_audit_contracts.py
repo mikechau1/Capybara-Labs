@@ -250,6 +250,17 @@ def test_the_api_refuses_to_start_with_a_privileged_login(monkeypatch, db_engine
                 pass
 
 
+def test_the_api_starts_without_a_database(monkeypatch):
+    with _settings(monkeypatch, ENVIRONMENT="development", AUTH_MODE="dev", DATABASE_URL=""):
+        with TestClient(create_app()) as client:
+            assert client.get("/health").status_code == 200
+
+
+def test_an_audit_field_with_the_wrong_name_is_refused():
+    with pytest.raises(ValidationError, match="chunk_ids_cited"):
+        AuditEventCreate.by(ENGINEER, "chat", question="q", chunk_ids_cited=[uuid.uuid4()])
+
+
 # Migrations never fall back to the API's login
 
 
