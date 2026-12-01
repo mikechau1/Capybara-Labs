@@ -19,6 +19,8 @@ Adding a provider (card M3-02): write `app/modules/llm/<provider>.py` with a cla
 - raise `LLMUnavailable` for timeouts, rate limits and server errors, with `from None`: a
   chained SDK error can carry the provider's response body into logged tracebacks (the same
   rule `parse_plan` and `parse_answer` follow; give the adapter a test like theirs);
+- build every `answer` request with `prompts.answer_prompt(question, chunks, history)`, which
+  fences chunk text off as untrusted data (card M3-04), and nothing else;
 - build replies with `parse_plan(raw, pool_descriptions)` / `parse_answer` so a malformed one
   becomes `LLMBadOutput`.
 
