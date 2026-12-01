@@ -1,9 +1,10 @@
 from uuid import UUID
 
-from fastapi import APIRouter
+from fastapi import APIRouter, BackgroundTasks
 
 from app.db import DbSession
 from app.modules.auth.dependencies import CurrentUser
+from app.modules.notify.access_requests import notify_owners_of_request
 from app.modules.policies import access_requests, service
 from app.modules.policies.schemas import (
     AccessRequest,
@@ -44,10 +45,12 @@ def revoke_grant(grant_id: UUID, user: CurrentUser, db: DbSession) -> Grant:
 
 @router.post("/access-requests", response_model=AccessRequest, status_code=201)
 def create_access_request(
-    body: AccessRequestCreate, user: CurrentUser, db: DbSession
+    body: AccessRequestCreate, user: CurrentUser, db: DbSession, background: BackgroundTasks
 ) -> AccessRequest:
     request = access_requests.create_request(db, user, body)
     db.commit()
+    # Only once it's saved, and sent after the response: best effort, never blocks (M4-06).
+    notify_owners_of_request(db, background, user, request)
     return request
 
 
