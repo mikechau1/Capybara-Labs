@@ -19,7 +19,7 @@ import pytest
 from app.config import Settings
 from app.modules.llm import RetryingLLM, get_llm
 from app.modules.llm.base import DraftAnswer, LLMBadOutput, LLMUnavailable, Plan, Turn
-from app.modules.llm.claude_code import ClaudeCodeLLM, render_messages
+from app.modules.llm.claude_code import _LOGIN_ENV, ClaudeCodeLLM, render_messages
 from app.modules.llm.prompts import ANSWER_RULES, PLAN_RULES, Prompt
 from app.modules.retrieval.gateway import RetrievedChunk
 from app.shared.types import Sensitivity, SourceType
@@ -195,9 +195,10 @@ def test_by_default_the_cli_uses_the_machines_own_login(cli, monkeypatch, tmp_pa
     env = call["env"]
     # The login lives in the real home folder; no credential and no API secret is passed.
     assert env["HOME"] == str(home) and env["USER"] == "dev"
-    assert set(env) - IGNORED <= {"PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL"} | {
-        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"
-    }
+    allowed = {"PATH", *_LOGIN_ENV, "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"}
+    assert set(env) - IGNORED <= allowed
+    for secret in ("DATABASE_URL", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"):
+        assert secret not in env
     # The working folder is still an empty throwaway one, never the home folder.
     assert call["cwd"] != str(home) and call["cwd_files"] == []
     assert not Path(call["cwd"]).exists()
