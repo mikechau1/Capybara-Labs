@@ -1,0 +1,175 @@
+"""Conversations: follow-up questions, and no old answers after access changes. Card M3-06.
+
+The chat pipeline (M3-05) calls these around each question:
+
+    conversation = open_conversation(db, user, scope, request.conversation_id, question)
+    history = earlier_turns(db, conversation)        # sent to the model as `history`
+    ...
+    add_turn(db, conversation, question, response)   # committed with the audit event
+
+Rules:
+- A conversation belongs to one user. Anyone else's ID is "not found", never "forbidden", so an
+  ID can't be probed.
+- Each conversation keeps the fingerprint of the scope it started under. When the user's scope
+  changes (a grant revoked, given or expired), every open conversation with the old fingerprint
+  is closed: hidden from the list, not returned, and not continued. Asking in it again starts a
+  new conversation, whose id the response carries. Closing happens whenever conversations are
+  listed, opened or continued, before anything is read.
+- Earlier turns are sent to the model only within the same conversation, at most
+  MAX_HISTORY_MESSAGES of them, newest kept.
+- Nothing is cached: every question is planned, searched and answered again.
+"""
+
+import uuid
+
+from sqlalchemy import func, select, update
+from sqlalchemy.orm import Session
+
+from app.modules.chat import models
+from app.modules.chat.schemas import (
+    ChatResponse,
+    Conversation,
+    ConversationSummary,
+    DeniedPool,
+    Message,
+    Source,
+)
+from app.modules.llm.base import Turn
+from app.modules.policies.scope import Scope
+from app.shared.errors import ApiError
+from app.shared.types import Principal
+
+MAX_HISTORY_MESSAGES = 10  # five earlier questions and their answers
+TITLE_CHARS = 200
+
+
+def open_conversation(
+    db: Session, principal: Principal, scope: Scope, conversation_id: str | None, question: str
+) -> models.Conversation:
+    """The conversation to continue, or a new one. 404 for an ID that isn't the caller's."""
+    close_stale(db, principal, scope)
+    if conversation_id is not None:
+        row = _own(db, principal, conversation_id)
+        if row is None:
+            raise ApiError(404, "No conversation with that ID.")
+        if row.closed_at is None:
+            return row
+        # Closed (the user's access changed since): start afresh rather than continue.
+    row = models.Conversation(
+        user_id=principal.user_id, title=_title(question), scope_fingerprint=scope.fingerprint
+    )
+    db.add(row)
+    db.flush()
+    return row
+
+
+def earlier_turns(db: Session, conversation: models.Conversation) -> list[Turn]:
+    rows = db.scalars(
+        select(models.Message)
+        .where(models.Message.conversation_id == conversation.id)
+        .order_by(models.Message.position.desc())
+        .limit(MAX_HISTORY_MESSAGES)
+    ).all()
+    return [Turn(role=row.role, text=row.text) for row in reversed(rows)]
+
+
+def add_turn(
+    db: Session, conversation: models.Conversation, question: str, response: ChatResponse
+) -> None:
+    """Stores the question and the answer shown, as the next two messages. Not committed."""
+    start = conversation.message_count
+    db.add_all(
+        [
+            models.Message(
+                conversation_id=conversation.id, position=start, role="user", text=question
+            ),
+            models.Message(
+                conversation_id=conversation.id,
+                position=start + 1,
+                role="assistant",
+                text=response.answer,
+                sources=[s.model_dump(mode="json") for s in response.sources],
+                denied=[d.model_dump(mode="json") for d in response.denied],
+            ),
+        ]
+    )
+    # Also bumps updated_at (the set_updated_at trigger), which orders the list.
+    conversation.message_count = start + 2
+    db.flush()
+
+
+def list_open(db: Session, principal: Principal, scope: Scope) -> list[ConversationSummary]:
+    """The caller's open conversations, most recently used first."""
+    close_stale(db, principal, scope)
+    rows = db.scalars(
+        select(models.Conversation)
+        .where(
+            models.Conversation.user_id == principal.user_id,
+            models.Conversation.closed_at.is_(None),
+        )
+        .order_by(models.Conversation.updated_at.desc(), models.Conversation.id)
+    )
+    return [
+        ConversationSummary(id=str(row.id), title=row.title, updated_at=row.updated_at)
+        for row in rows
+    ]
+
+
+def get_open(
+    db: Session, principal: Principal, scope: Scope, conversation_id: str
+) -> Conversation | None:
+    """The caller's open conversation with its messages, or None (not theirs, or closed)."""
+    close_stale(db, principal, scope)
+    row = _own(db, principal, conversation_id)
+    if row is None or row.closed_at is not None:
+        return None
+    messages = db.scalars(
+        select(models.Message)
+        .where(models.Message.conversation_id == row.id)
+        .order_by(models.Message.position)
+    )
+    return Conversation(
+        id=str(row.id),
+        title=row.title,
+        updated_at=row.updated_at,
+        messages=[
+            Message(
+                role=m.role,
+                text=m.text,
+                sources=[Source.model_validate(s) for s in m.sources],
+                denied=[DeniedPool.model_validate(d) for d in m.denied],
+            )
+            for m in messages
+        ],
+    )
+
+
+def close_stale(db: Session, principal: Principal, scope: Scope) -> None:
+    """Closes the caller's open conversations that started under a different scope."""
+    db.execute(
+        update(models.Conversation)
+        .where(
+            models.Conversation.user_id == principal.user_id,
+            models.Conversation.closed_at.is_(None),
+            models.Conversation.scope_fingerprint != scope.fingerprint,
+        )
+        .values(closed_at=func.now())
+        .execution_options(synchronize_session="fetch")
+    )
+
+
+def _own(db: Session, principal: Principal, conversation_id: str) -> models.Conversation | None:
+    try:
+        key = uuid.UUID(conversation_id)
+    except ValueError:
+        return None
+    row = db.get(models.Conversation, key, populate_existing=True)
+    return row if row is not None and row.user_id == principal.user_id else None
+
+
+def _title(question: str) -> str:
+    words = " ".join(question.split())
+    if len(words) <= TITLE_CHARS:
+        return words
+    cut = words[: TITLE_CHARS - 1]
+    return (cut[: cut.rfind(" ")] if " " in cut else cut) + "…"

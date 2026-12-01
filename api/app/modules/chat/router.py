@@ -6,10 +6,11 @@ from fastapi import APIRouter, Depends
 from app.config import Settings, get_settings
 from app.db import DbSession
 from app.modules.auth.dependencies import CurrentUser
-from app.modules.chat import pipeline
+from app.modules.chat import conversations, pipeline
 from app.modules.chat.schemas import ChatRequest, ChatResponse, Conversation, ConversationSummary
 from app.modules.llm import LLM, get_llm
-from app.shared.errors import ApiError, not_implemented
+from app.modules.policies.service import scope_for
+from app.shared.errors import ApiError
 
 router = APIRouter(tags=["chat"])
 
@@ -46,11 +47,19 @@ def chat(
 # ---- Conversations: card M3-06 -------------------------------------------------------------
 
 
+# Listing and opening close the caller's conversations whose scope has changed (see
+# chat/conversations.py), so both commit. Anyone else's conversation is "not found".
 @router.get("/conversations", response_model=list[ConversationSummary])
-def list_conversations(user: CurrentUser) -> list[ConversationSummary]:
-    raise not_implemented("M3-06")
+def list_conversations(user: CurrentUser, db: DbSession) -> list[ConversationSummary]:
+    found = conversations.list_open(db, user, scope_for(db, user))
+    db.commit()
+    return found
 
 
 @router.get("/conversations/{conversation_id}", response_model=Conversation)
-def get_conversation(conversation_id: str, user: CurrentUser) -> Conversation:
-    raise not_implemented("M3-06")
+def get_conversation(conversation_id: str, user: CurrentUser, db: DbSession) -> Conversation:
+    found = conversations.get_open(db, user, scope_for(db, user), conversation_id)
+    db.commit()
+    if found is None:
+        raise ApiError(404, "No conversation with that ID.")
+    return found
