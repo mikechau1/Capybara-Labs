@@ -131,10 +131,6 @@ def _now() -> int:
         pytest.param({"Authorization": "Basic ZW5nOmNhcHliYXJh"}, id="not bearer"),
         pytest.param({"Authorization": "Bearer "}, id="empty token"),
         pytest.param(bearer("not.a.jwt"), id="malformed"),
-        pytest.param(
-            bearer(sign(keycloak_claims("eng.member", exp=_now() - 60, iat=_now() - 360))),
-            id="expired",
-        ),
         pytest.param(bearer(sign(keycloak_claims("eng.member", aud="account"))), id="audience"),
         pytest.param(
             bearer(sign(keycloak_claims("eng.member", iss="http://idp:8080/realms/capybara"))),
@@ -161,7 +157,17 @@ def _now() -> int:
 def test_bad_tokens_get_401(oidc_client, headers):
     response = oidc_client.get("/api/v1/me", headers=headers)
     assert response.status_code == 401
+    # Not "token_expired": a fresh login wouldn't fix any of these, so the UI mustn't offer one.
     assert response.json()["code"] == "unauthorized"
+    assert response.headers["WWW-Authenticate"] == "Bearer"
+
+
+def test_expired_token_gets_401_with_its_own_code(oidc_client):
+    token = sign(keycloak_claims("eng.member", exp=_now() - 60, iat=_now() - 360))
+    response = oidc_client.get("/api/v1/me", headers=bearer(token))
+    assert response.status_code == 401
+    assert response.json()["code"] == "token_expired"
+    assert response.json()["detail"] == "Your session has expired. Log in again."
     assert response.headers["WWW-Authenticate"] == "Bearer"
 
 
