@@ -19,6 +19,8 @@ class Settings(BaseSettings):
     oidc_jwks_url: str = ""  # where the API fetches Keycloak's signing keys
     database_url: str = ""
     llm_provider: Literal["stub"] = "stub"  # card M3-02 adds the real provider
+    # "local" runs all-MiniLM-L6-v2 on the CPU; "fake" is a deterministic stand-in (card M2-03).
+    embedder: Literal["local", "fake"] = "local"
     # Per request to the provider. One question makes two calls, each retried once (card M3-01).
     # At most 14: the worst case is 4 x timeout + 1 s, which must stay under the UI's 60 s.
     llm_timeout_seconds: float = Field(default=8.0, gt=0, le=14, allow_inf_nan=False)
@@ -32,6 +34,8 @@ class Settings(BaseSettings):
     def _no_dev_auth_in_production(self) -> "Settings":
         if self.environment == "production" and self.auth_mode == "dev":
             raise ValueError("AUTH_MODE=dev is not allowed when ENVIRONMENT=production")
+        if self.environment == "production" and self.embedder == "fake":
+            raise ValueError("EMBEDDER=fake is not allowed when ENVIRONMENT=production")
         return self
 
 
