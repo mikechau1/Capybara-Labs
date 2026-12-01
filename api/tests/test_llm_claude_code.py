@@ -15,7 +15,6 @@ import time
 from pathlib import Path
 
 import pytest
-from pydantic import ValidationError
 
 from app.config import Settings
 from app.modules.llm import RetryingLLM, get_llm
@@ -113,7 +112,6 @@ def settings(cli: FakeCli, **fields) -> Settings:
         "environment": "test",
         "llm_provider": "claude_code",
         "claude_code_command": str(cli.path),
-        "claude_code_oauth_token": "oauth-token-1",
         "llm_timeout_seconds": 5,
     } | fields
     return Settings(**values)
@@ -167,11 +165,64 @@ def test_a_single_message_goes_to_stdin_as_it_is():
 # Isolation: no tools, no local setup, nothing from the parent's environment
 
 
-def test_the_cli_runs_with_no_tools_and_none_of_the_machines_setup(cli, monkeypatch):
+def _assert_locked_down(argv: list[str]) -> None:
+    assert argv[0] == "--print" and flag(argv, "--output-format") == "json"
+    assert flag(argv, "--tools") == ""
+    # No setting sources: no settings, hooks or plugins, and no personal ~/.claude/CLAUDE.md.
+    assert flag(argv, "--setting-sources") == ""
+    for option in ("--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence"):
+        assert option in argv
+    assert "--bare" not in argv  # bare mode refuses plan (OAuth) logins
+
+
+IGNORED = {"PWD", "SHLVL", "_", "LC_CTYPE"}  # set by the shell that runs the fake script
+
+
+def test_by_default_the_cli_uses_the_machines_own_login(cli, monkeypatch, tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USER", "dev")
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    monkeypatch.setenv("DATABASE_URL", "postgresql://secret@db/x")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "parent-key")  # not a setting: never passed on
+    monkeypatch.delenv("CLAUDE_CODE_OAUTH_TOKEN", raising=False)  # this one *is* a setting
+
+    ClaudeCodeLLM(settings(cli)).plan("q", POOLS, {})
+
+    [call] = cli.calls
+    _assert_locked_down(call["argv"])
+    env = call["env"]
+    # The login lives in the real home folder; no credential and no API secret is passed.
+    assert env["HOME"] == str(home) and env["USER"] == "dev"
+    assert set(env) - IGNORED <= {"PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL"} | {
+        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"
+    }
+    # The working folder is still an empty throwaway one, never the home folder.
+    assert call["cwd"] != str(home) and call["cwd_files"] == []
+    assert not Path(call["cwd"]).exists()
+
+
+def test_a_custom_claude_config_folder_is_passed_through(cli, monkeypatch, tmp_path):
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude-config"))
+    ClaudeCodeLLM(settings(cli)).plan("q", POOLS, {})
+    assert cli.calls[0]["env"]["CLAUDE_CONFIG_DIR"] == str(tmp_path / "claude-config")
+
+
+@pytest.mark.parametrize("blank", [{"claude_code_oauth_token": ""}, {"llm_api_key": ""}])
+def test_a_blank_credential_means_the_machines_own_login(cli, monkeypatch, blank):
+    monkeypatch.setenv("HOME", "/home/someone")
+    ClaudeCodeLLM(settings(cli, **blank)).plan("q", POOLS, {})
+    env = cli.calls[0]["env"]
+    assert env["HOME"] == "/home/someone"
+    assert "CLAUDE_CODE_OAUTH_TOKEN" not in env and "ANTHROPIC_API_KEY" not in env
+
+
+def test_with_a_token_the_cli_sees_nothing_of_the_machine(cli, monkeypatch):
     monkeypatch.setenv("DATABASE_URL", "postgresql://secret@db/x")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "parent-key")
 
-    ClaudeCodeLLM(settings(cli)).plan("q", POOLS, {})
+    ClaudeCodeLLM(settings(cli, claude_code_oauth_token="oauth-token-1")).plan("q", POOLS, {})
 
     [call] = cli.calls
     argv = call["argv"]
@@ -183,7 +234,7 @@ def test_the_cli_runs_with_no_tools_and_none_of_the_machines_setup(cli, monkeypa
     assert "--bare" not in argv  # bare mode refuses plan (OAuth) logins
     # Only PATH, the folder variables and the credential reach the child.
     env = call["env"]
-    assert set(env) - {"PWD", "SHLVL", "_", "LC_CTYPE"} == {
+    assert set(env) - IGNORED == {
         "PATH",
         "HOME",
         "CLAUDE_CONFIG_DIR",
@@ -314,7 +365,8 @@ def test_each_call_logs_its_token_use_and_no_content(cli, caplog):
     caplog.set_level(logging.DEBUG, logger="app.modules.llm")
     cli.reply(envelope(ANSWER))
 
-    ClaudeCodeLLM(settings(cli)).answer("SECRET-QUESTION", [CHUNK], [])
+    llm = ClaudeCodeLLM(settings(cli, claude_code_oauth_token="oauth-token-1"))
+    llm.answer("SECRET-QUESTION", [CHUNK], [])
 
     [record] = [r for r in caplog.records if r.getMessage() == "LLM answer"]
     assert record.model == "claude-opus-5-5"
@@ -349,14 +401,13 @@ def test_claude_code_is_chosen_by_the_setting_and_wrapped_in_the_retry(cli):
     assert get_llm(Settings(environment="test")).inner.__class__.__name__ == "StubLLM"
 
 
-@pytest.mark.parametrize("credential", [{}, {"claude_code_oauth_token": ""}, {"llm_api_key": ""}])
-def test_claude_code_without_a_credential_is_refused(credential):
-    with pytest.raises(ValidationError, match="CLAUDE_CODE_OAUTH_TOKEN"):
-        Settings(environment="test", llm_provider="claude_code", **credential)
+def test_claude_code_needs_no_credential_in_the_settings():
+    settings = Settings(environment="test", llm_provider="claude_code")
+    assert settings.claude_code_oauth_token is None and settings.llm_api_key is None
 
 
 def test_the_credential_never_shows_in_the_settings_repr(cli):
-    assert "oauth-token-1" not in repr(settings(cli))
+    assert "oauth-token-1" not in repr(settings(cli, claude_code_oauth_token="oauth-token-1"))
 
 
 # The real CLI (opt-in)
@@ -364,7 +415,8 @@ def test_the_credential_never_shows_in_the_settings_repr(cli):
 
 @pytest.mark.skipif(os.environ.get("LLM_LIVE_TEST") != "1", reason="set LLM_LIVE_TEST=1")
 def test_the_real_cli_plans_and_answers():
-    """Runs headless Claude Code for real, with the credential from the environment."""
+    """Runs headless Claude Code for real: the machine's own login, or a credential from the
+    environment if one is set."""
     llm = get_llm(Settings(environment="test", llm_provider="claude_code"))
     plan = llm.plan("What's blocking the Q4 vendor payments?", POOLS, {})
     assert plan.sub_queries

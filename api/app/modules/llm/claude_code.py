@@ -9,13 +9,22 @@ Each call starts one `claude -p` process:
   hold the question and document text, go on stdin, so they never show up in `ps`.
 - `--json-schema` makes the reply a JSON object of the shape `parse_plan` / `parse_answer` read.
   The CLI returns it as `structured_output`; `result` (the text) is the fallback.
-- No tools (`--tools ""`), no MCP servers, no slash commands, no saved session.
-- An empty temporary folder is the working directory, HOME and CLAUDE_CONFIG_DIR. So nothing
-  from the machine's own Claude Code setup (CLAUDE.md, settings, hooks, plugins, memory, login)
-  is loaded, and the child gets no environment variable except PATH and the credential.
-- Credential: CLAUDE_CODE_OAUTH_TOKEN (made by `claude setup-token`; it uses a subscription
-  plan's limits), or LLM_API_KEY (an Anthropic API key, billed per token). One of them is
-  required; the settings refuse LLM_PROVIDER=claude_code without one.
+- No tools (`--tools ""`), no MCP servers, no slash commands, no saved session, and no setting
+  sources (`--setting-sources ""`): no settings files, so no hooks or plugins, and no personal
+  CLAUDE.md. Checked on 2026-12-01 with a marker line in ~/.claude/CLAUDE.md: with the flag the
+  model never saw it; without it, it did.
+- An empty temporary folder is the working directory, so no project CLAUDE.md or memory either.
+- The child's environment is only PATH, what the login needs (see `_LOGIN_ENV`) and the
+  credential, if any. DATABASE_URL and every other API secret stay in the API process.
+
+Two ways to log in:
+- The machine's own Claude Code login (the default: no credential set). Everyone on the team
+  has Claude Code installed and logged in, so `LLM_PROVIDER=claude_code` is all it takes. The
+  CLI reads its login from the user's home folder, which is why HOME is passed through.
+- A credential, for machines without a login (Docker, CI, a server):
+  CLAUDE_CODE_OAUTH_TOKEN (made by `claude setup-token`; a subscription plan's limits) or
+  LLM_API_KEY (an Anthropic API key, billed per token). Then HOME and CLAUDE_CONFIG_DIR are an
+  empty temporary folder too, so nothing of the machine's setup can be read at all.
 
 Errors follow `llm/base.py`: a timeout, a CLI failure, a rate limit or an error reply raises
 LLMUnavailable (RetryingLLM retries it once); a reply in the wrong shape raises LLMBadOutput.
@@ -53,6 +62,23 @@ from app.modules.retrieval.gateway import RetrievedChunk
 
 log = logging.getLogger(__name__)
 
+# What the CLI needs to find the machine's own login and run, passed through only in that mode:
+# the home folder (Linux and macOS, where the login and keychain live; Windows profile folders),
+# a custom config folder, and the locale. Nothing here is an API secret.
+_LOGIN_ENV = (
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "CLAUDE_CONFIG_DIR",
+    "XDG_CONFIG_HOME",
+    "LANG",
+    "LC_ALL",
+    "USERPROFILE",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "SYSTEMROOT",
+)
+
 # Keys of the CLI's JSON reply that are numbers about the call, safe to log.
 _USAGE_KEYS = (
     "input_tokens",
@@ -67,20 +93,23 @@ def run_headless(
     stdin: str,
     env: Mapping[str, str],
     timeout: float,
+    *,
+    isolated: bool,
 ) -> subprocess.CompletedProcess[str]:
-    """Run a model CLI once in an empty temporary folder that is also its HOME and config folder.
+    """Run a model CLI once, with an empty temporary folder as its working directory.
 
-    `env` is the whole environment the child gets, on top of PATH and the folder variables.
+    `isolated`: the folder is also HOME and CLAUDE_CONFIG_DIR (a credential is passed in `env`).
+    Otherwise the login variables in `_LOGIN_ENV` are passed through, so the CLI uses the
+    machine's own login. Either way the child gets PATH, those, and `env`, nothing else.
     Raises LLMUnavailable if the command can't start or doesn't finish within `timeout`; the
     process is killed then. A non-zero exit is returned, not raised: the caller decides.
     """
     with tempfile.TemporaryDirectory(prefix="capybara-llm-") as folder:
-        child_env = {
-            "PATH": os.environ.get("PATH", os.defpath),
-            "HOME": folder,
-            "CLAUDE_CONFIG_DIR": folder,
-            **env,
-        }
+        if isolated:
+            home = {"HOME": folder, "CLAUDE_CONFIG_DIR": folder}
+        else:
+            home = {name: os.environ[name] for name in _LOGIN_ENV if name in os.environ}
+        child_env = {"PATH": os.environ.get("PATH", os.defpath), **home, **env}
         try:
             return subprocess.run(
                 argv,
@@ -123,15 +152,13 @@ class ClaudeCodeLLM:
         self.model = settings.llm_model
         self.timeout_seconds = settings.llm_timeout_seconds
         self._clock = clock
+        # No credential: the machine's own Claude Code login (the usual case).
+        self._credential: dict[str, str] = {}
         if settings.claude_code_oauth_token:
             token = settings.claude_code_oauth_token.get_secret_value()
             self._credential = {"CLAUDE_CODE_OAUTH_TOKEN": token}
         elif settings.llm_api_key:
             self._credential = {"ANTHROPIC_API_KEY": settings.llm_api_key.get_secret_value()}
-        else:  # the settings already refuse this; kept so the adapter never runs unauthenticated
-            raise ValueError(
-                "LLM_PROVIDER=claude_code needs CLAUDE_CODE_OAUTH_TOKEN or LLM_API_KEY"
-            )
 
     def plan(
         self,
@@ -203,6 +230,7 @@ class ClaudeCodeLLM:
             render_messages(prompt),
             {**self._credential, "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"},
             timeout,
+            isolated=bool(self._credential),
         )
         try:
             envelope = json.loads(done.stdout)
