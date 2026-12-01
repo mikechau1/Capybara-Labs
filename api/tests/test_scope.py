@@ -307,6 +307,33 @@ def test_grant_requests_must_state_breadth_explicitly():
         )
 
 
+@pytest.mark.parametrize("extra", [{}, {"source_type": None}, {"source_type": ""}])
+def test_a_missing_source_type_alone_is_refused(extra):
+    from pydantic import ValidationError
+
+    from app.modules.policies.schemas import GrantCreate
+
+    body = {
+        "grantee_department": "engineering",
+        "grantee_min_role": "member",
+        "max_sensitivity": "internal",
+    }
+    with pytest.raises(ValidationError, match="source_type is required"):
+        GrantCreate.model_validate(body | extra)
+
+
+@pytest.mark.parametrize("days", [3651, 2_900_000])
+def test_an_expiry_beyond_the_maximum_lifetime_is_refused(days):
+    from pydantic import ValidationError
+
+    from app.modules.policies.schemas import GrantCreate
+
+    body = {"grantee_department": "any", "grantee_min_role": "member", "source_type": "any"}
+    expires = (datetime.now(UTC) + timedelta(days=days)).isoformat()
+    with pytest.raises(ValidationError, match="at most 10 years"):
+        GrantCreate.model_validate(body | {"max_sensitivity": "internal", "expires_at": expires})
+
+
 def test_blank_ids_and_backwards_expiry_are_refused():
     from pydantic import ValidationError
 

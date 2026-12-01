@@ -4,7 +4,7 @@
 
 services:
   db:
-    image: pgvector/pgvector:0.8.0-pg16
+    image: pgvector/pgvector:0.8.7-pg16
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-capybara}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-capybara}
@@ -25,7 +25,7 @@ services:
 
   # Only started with --profile sso, so nobody needs Keycloak until cards M1-05..M1-07.
   idp:
-    image: quay.io/keycloak/keycloak:26.0.7
+    image: quay.io/keycloak/keycloak:26.8.2
     profiles: ["sso"]
     command: start-dev --import-realm
     environment:
@@ -33,6 +33,11 @@ services:
       KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:-admin}
       # Serves /health/ready on the management port 9000 (inside the container only).
       KC_HEALTH_ENABLED: "true"
+      # Tokens name their issuer after the address Keycloak was reached on. Fix it to the
+      # browser's address, so a token from a login at localhost:8080 still matches
+      # OIDC_ISSUER when the api checks it; containers keep reaching Keycloak at idp:8080.
+      KC_HOSTNAME: http://localhost:8080
+      KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"
     volumes:
       - ./infra/keycloak:/opt/keycloak/data/import:ro
     ports:
@@ -114,6 +119,10 @@ services:
       POSTGRES_USER: ""
       POSTGRES_PASSWORD: ""
       APP_DB_PASSWORD: ""
+    volumes:
+      # Brings in .streamlit/secrets.toml, which never goes into the image. Needed only for
+      # AUTH_MODE=oidc; see ui/.streamlit/secrets.toml.example. Restart ui after editing it.
+      - ./ui/.streamlit:/srv/.streamlit:ro
     depends_on:
       api:
         condition: service_healthy
