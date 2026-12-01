@@ -58,6 +58,7 @@ from app.modules.chat.schemas import Source
 from app.modules.llm.base import LLM, LLMBadOutput, Turn
 from app.modules.retrieval.gateway import RetrievedChunk
 from app.shared.answer_text import (
+    Cite,
     Piece,
     Segment,
     TooNested,
@@ -177,6 +178,16 @@ def check_citations(text: str, sent: int) -> tuple[list[Piece], list[int], list[
         pieces = drop_citations_across_code(pieces)  # "[`7`]" reads as [7] too
     except TooNested:
         raise LLMBadOutput("the model's answer had too many nested citations") from None
+    # That pass can delete a checked marker (a code bracket pairs up around it). The sources
+    # are the citations still in the text, renumbered by first appearance.
+    left: list[int] = []
+    for piece in pieces:
+        if isinstance(piece, Cite) and piece.number not in left:
+            left.append(piece.number)
+    if len(left) != len(order):
+        renumbered = {old: new for new, old in enumerate(left, start=1)}
+        pieces = [Cite(renumbered[p.number]) if isinstance(p, Cite) else p for p in pieces]
+        order = [order[old - 1] for old in left]
     return pieces, order, invalid
 
 

@@ -108,12 +108,25 @@ MARKER = re.compile(
     rf"(?P<inner>[^{_BRACKETS}\n]*)"
     rf"[{''.join(re.escape(c) for c in _CLOSE)}]"
 )
+
+
+def _unmarked(word: str) -> str:
+    """`word` without combining marks, the way `citation_items` reads a marker."""
+    decomposed = unicodedata.normalize("NFD", word)
+    bare = "".join(c for c in decomposed if not unicodedata.category(c).startswith("M"))
+    return unicodedata.normalize("NFC", bare)
+
+
 # Words for "source" a citation may start with, in the languages the model may answer in.
+# Kept without combining marks (स्रोत, nguồn), since a marker is read without them.
 _SOURCE_WORDS = frozenset(
-    "s src source sources doc docs document documents ref refs reference references cite "
-    "citation citations see quelle quellen fuente fuentes fonte fontes bron bronnen kilde "
-    "källa źródło kaynak sumber nguồn источник источники مصدر מקור स्रोत 来源 出处 出處 出典 "
-    "参考 參考 文献 출처".split()
+    _unmarked(word)
+    for word in (
+        "s src source sources doc docs document documents ref refs reference references cite "
+        "citation citations see quelle quellen fuente fuentes fonte fontes bron bronnen kilde "
+        "källa źródło kaynak sumber nguồn источник источники مصدر מקור स्रोत 来源 出处 出處 出典 "
+        "参考 參考 文献 출처"
+    ).split()
 )
 _CJK_DIGITS = str.maketrans("〇零一二三四五六七八九", "00123456789")
 # Tokens a citation is made of (see `citation_items`).
@@ -205,6 +218,13 @@ def _undecorated(tokens: list[str]) -> list[str]:
     return tokens[start:end]
 
 
+def _without_source_word(group: list[str]) -> list[str]:
+    """One item without a leading word for "source" (and its "." or ":"): [Source 1, Source 7]."""
+    if group and group[0] in _SOURCE_WORDS:
+        return group[1 + (group[1:2] in ([":"], ["."])) :]
+    return group
+
+
 def citation_items(inner: str) -> list[str] | None:
     """The items of a marker's inside ("1", "2-4", and malformed ones such as "-1" or "3-" for
     the caller to refuse) if it reads as a citation, else None.
@@ -217,7 +237,13 @@ def citation_items(inner: str) -> list[str] | None:
     # Ignored: every character that shows nothing on its own (format characters, combining
     # marks such as the keycap or an accent, hidden ones, fillers, braille blanks), by the same
     # rule as `visible`, so "[7" + any of them + "]" is [7].
-    text = "".join(c for c in inner if c.isspace() or _shows(c))
+    # Marks apart first (NFD) and all dropped, so a source word matches however it was sent.
+    text = unicodedata.normalize("NFD", inner)
+    text = "".join(
+        c
+        for c in text
+        if c.isspace() or (_shows(c) and not unicodedata.category(c).startswith("M"))
+    )
     text = unicodedata.normalize("NFKC", text).translate(_CJK_DIGITS)
     text = "".join(
         str(unicodedata.digit(c))
@@ -237,7 +263,7 @@ def citation_items(inner: str) -> list[str] | None:
             groups.append([])
         else:
             groups[-1].append(token)
-    tokens = [t for group in groups for t in _undecorated(group)]
+    tokens = [t for group in groups for t in _undecorated(_without_source_word(group))]
     if not any(t.isdigit() for t in tokens) or any(
         not (t.isdigit() or _DASH.fullmatch(t) or t in _LIST_SEPARATORS or t in _RANGE_WORDS)
         for t in tokens
