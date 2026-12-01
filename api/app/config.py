@@ -3,7 +3,7 @@
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -19,7 +19,15 @@ class Settings(BaseSettings):
     oidc_jwks_url: str = ""  # where the API fetches Keycloak's signing keys
     database_url: str = ""  # the API's limited login
     migration_database_url: str = ""  # the owner, for Alembic only (required there)
-    llm_provider: Literal["stub"] = "stub"  # card M3-02 adds the real provider
+    # "stub" answers from the inputs, for tests and local work; "claude_code" is Claude through
+    # headless Claude Code (card M3-02, docs/llm-provider.md).
+    llm_provider: Literal["stub", "claude_code"] = "stub"
+    llm_model: str = "claude-opus-5-5"  # the model claude_code asks for
+    claude_code_command: str = "claude"  # the Claude Code CLI, a name on PATH or a full path
+    # claude_code needs one of these. The token (from `claude setup-token`) uses a Claude plan's
+    # limits; the key is an Anthropic API key, billed per token. Never commit either.
+    claude_code_oauth_token: SecretStr | None = None
+    llm_api_key: SecretStr | None = None
     # "local" runs all-MiniLM-L6-v2 on the CPU; "fake" is a deterministic stand-in (card M2-03).
     embedder: Literal["local", "fake"] = "local"
     # Per request to the provider. One question makes two calls, each retried once (card M3-01).
@@ -37,6 +45,13 @@ class Settings(BaseSettings):
             raise ValueError("AUTH_MODE=dev is not allowed when ENVIRONMENT=production")
         if self.environment == "production" and self.embedder == "fake":
             raise ValueError("EMBEDDER=fake is not allowed when ENVIRONMENT=production")
+        if self.llm_provider == "claude_code" and not (
+            self.claude_code_oauth_token or self.llm_api_key
+        ):
+            raise ValueError(
+                "LLM_PROVIDER=claude_code needs CLAUDE_CODE_OAUTH_TOKEN (from `claude "
+                "setup-token`) or LLM_API_KEY"
+            )
         return self
 
 

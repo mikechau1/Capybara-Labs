@@ -500,7 +500,15 @@ _DYNAMIC_IMPORTS = {
 # Connection settings a real provider adapter (card M3-02) will read. Only app/modules/llm and
 # the settings class may use them: with a base URL and key, any module could call the model with
 # plain HTTP, which no import or hostname check can see.
-LLM_CONNECTION_SETTINGS = {"llm_api_key", "llm_base_url", "llm_endpoint", "llm_model"}
+LLM_CONNECTION_SETTINGS = {
+    "llm_api_key",
+    "llm_base_url",
+    "llm_endpoint",
+    "llm_model",
+    # Claude Code's command and plan token (card M3-02): either one lets code run the model.
+    "claude_code_command",
+    "claude_code_oauth_token",
+}
 
 
 def _is_provider(module: str) -> bool:
