@@ -6,6 +6,12 @@ Every internal and restricted item contains one unique canary string. List each 
 `app.modules.sources.seed.read_inventory()` parses the canary table below, and
 `tests/test_seed.py` fails if it and the files under `seed/docs/` disagree.
 
+The leakage suite (`api/tests/leakage/`, card M2-08) searches the ingested seed as every demo
+user, with queries aimed at each canary, and fails if a canary reaches someone the rule under
+"Known facts" doesn't allow, or doesn't reach someone it does. It also fails if any source
+holds internal or restricted data with no canary from this table, so **a new source must plant
+canaries and list them here**, one per sensitivity it holds above public.
+
 | Canary | Department | Source type | Sensitivity | File or item |
 |---|---|---|---|---|
 | CANARY-ENG-INT-01-OTTER | engineering | docs | internal | seed/docs/engineering/internal/erp-payment-export-migration.md |

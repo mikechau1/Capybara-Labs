@@ -1,8 +1,7 @@
 # Card M1-08 owns this file. Lint and test every pull request.
-# The job names (lint, test-api, test-ui) are the required checks in the "Required CI checks"
-# ruleset on main and skeleton (Settings > Rules > Rulesets). Renaming a job means updating that
-# ruleset too, or every pull request waits forever for a check that never reports.
-# TODO(M2-08): make the leakage suite a required check.
+# The job names (lint, test-api, test-ui, leakage) are the required checks in the "Required CI
+# checks" ruleset on main and skeleton (Settings > Rules > Rulesets). Renaming a job means
+# updating that ruleset too, or every pull request waits forever for a check that never reports.
 name: CI
 
 on:
@@ -83,6 +82,45 @@ jobs:
       - name: Dependency scan
         if: ${{ !cancelled() }}
         run: pip install pip-audit==2.10.1 && pip-audit
+
+  # Card M2-08: nobody gets text they are not cleared for. Its own job, so a leak shows up as
+  # its own red check on the pull request rather than one failure among many in test-api
+  # (which runs these tests too).
+  leakage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      db:
+        image: pgvector/pgvector:0.8.7-pg16 # same image as docker-compose.yml
+        env:
+          POSTGRES_USER: capybara
+          POSTGRES_PASSWORD: capybara
+          POSTGRES_DB: capybara
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U capybara -d capybara"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      REQUIRE_TEST_DB: "1"
+      DATABASE_URL: postgresql+psycopg://capybara:capybara@localhost:5432/capybara
+      MIGRATION_DATABASE_URL: postgresql+psycopg://capybara:capybara@localhost:5432/capybara
+    defaults:
+      run:
+        working-directory: api
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: api/pyproject.toml
+      - run: pip install ".[dev]"
+      - run: alembic upgrade head
+      - name: Leakage suite
+        run: pytest -q tests/leakage tests/test_boundaries.py tests/test_retrieval_gateway.py
 
   test-ui:
     runs-on: ubuntu-latest
