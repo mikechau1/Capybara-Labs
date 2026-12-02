@@ -46,7 +46,7 @@ def render() -> None:
                 if not latest and reply["sources"]:
                     with st.expander(f"Sources ({len(reply['sources'])})"):
                         for source in sorted(reply["sources"], key=lambda s: s["number"]):
-                            render_source(source)
+                            render_source(source, key=f"turn{i}")
                 render_denial_notice(reply["denied"], turn["question"], f"turn{i}")
 
         question = st.chat_input("Ask about any department")

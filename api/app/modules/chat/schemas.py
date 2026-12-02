@@ -30,6 +30,9 @@ class Source(BaseModel):
     source_type: SourceType
     link: str
     snippet: str
+    # For the document viewer (GET /documents/{id}, issue #56). None for a ticket count (card
+    # M4-08), which has no document, and for answers stored before the viewer existed.
+    document_id: str | None = None
 
 
 class DeniedPool(BaseModel):
