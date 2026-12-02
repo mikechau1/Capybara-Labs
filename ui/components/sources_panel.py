@@ -34,4 +34,5 @@ def render_source(source: dict, anchor: bool = False) -> None:
     st.text(source["title"])
     st.caption(f"{source['department'].title()} · {source['source_type']}")
     st.text(source["snippet"])
-    st.link_button("Open", source["link"])
+    if source["link"]:  # a ticket count (card M4-08) is counted live and has nothing to open
+        st.link_button("Open", source["link"])

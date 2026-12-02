@@ -164,6 +164,21 @@ def test_a_failed_answer_says_so_and_shows_the_question_to_ask_again(monkeypatch
     assert "chat_turns" in at.session_state and at.session_state["chat_turns"] == []
 
 
+def test_a_source_without_a_link_gets_no_open_button(monkeypatch):
+    # A ticket count (card M4-08) is counted live from the ticket system: nothing to open.
+    count = source(
+        1,
+        "Ticket count: Finance (ticket_count_by_status)",
+        source_type="tickets",
+        link="",
+        snippet="Finance tickets, counted from the ticket system.\nOpen: 1.\nTotal: 3.",
+    )
+    reply = {**FIRST, "sources": [count, source(2, "Q4 close calendar")]}
+    at = ask(monkeypatch, FakeChat(reply), QUESTION)
+    assert [b.proto.url for b in at.get("link_button")] == ["https://example.com/2"]
+    assert count["snippet"] in [t.value for t in at.text]
+
+
 def test_titles_snippets_and_questions_never_render_as_markdown(monkeypatch):
     sneaky = source(
         1, "[Click here](https://evil.example)", snippet="![x](https://tracker.example/p.png)"
