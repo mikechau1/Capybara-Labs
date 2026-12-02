@@ -11,7 +11,8 @@ data.
 Safe to run again. It adds what is missing, puts back a seed source's settings (its folder, or
 its Discord channels), and changes nothing else. A source with a seed name but another
 department or type is refused, never relabelled: moving a source would move every document it
-already has.
+already has. A Discord seed source connected to a live server (`discord connect`, which drops
+its "replay") is left alone: its channel IDs are the live server's, not the saved copy's.
 
 Seed files (for the docs connector, card M2-05):
 - `seed/docs/<department>/<sensitivity>/<name>.md`, each starting with front matter that
@@ -172,6 +173,8 @@ def seed(db: Session) -> SeedResult:
                 f"source {spec.name!r} exists as {row.department_id}/{row.source_type}, "
                 f"not {spec.department_id}/{spec.source_type}; rename or remove it first"
             )
+        elif spec.source_type == SourceType.DISCORD and "replay" not in row.config:
+            continue  # connected to a live server (`discord connect`): its channels are its own
         else:
             stale = {k: v for k, v in spec.config.items() if row.config.get(k) != v}
             for key, value in stale.items():
