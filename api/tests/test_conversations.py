@@ -11,6 +11,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import Engine, select, text, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.modules.audit.models import AuditEvent
@@ -181,6 +182,49 @@ def test_an_unchanged_scope_keeps_the_conversation(company, api):
     assert [m["role"] for m in body["messages"]] == ["user", "assistant"]
     assert body["messages"][1]["sources"] == first["sources"]
     assert body["messages"][1]["denied"] == first["denied"]
+
+
+@pytest.mark.parametrize(
+    ("question", "status"),
+    [(BOTH, "answered"), ("Any finance tickets about vendor payments?", "no_access")],
+)
+def test_a_reopened_answer_keeps_its_status(company, api, question, status):
+    """The page shows "None of the places that could answer this are open to you" by the
+    answer's status; reopened, the answer must still say so."""
+    first = api.post(CHAT, json={"question": question}, headers=as_user("eng.member")).json()
+    assert first["status"] == status
+    opened = api.get(f"{CONVERSATIONS}/{first['conversation_id']}", headers=as_user("eng.member"))
+    assert [m["status"] for m in opened.json()["messages"]] == [None, status]
+
+
+def test_a_reopened_nothing_found_answer_keeps_its_status(db, api):
+    make.source(db, "engineering", SourceType.DOCS)
+    first = api.post(
+        CHAT, json={"question": "What about the Q4 vendor payments?"}, headers=as_user("eng.member")
+    ).json()
+    assert first["status"] == "nothing_found"
+    opened = api.get(f"{CONVERSATIONS}/{first['conversation_id']}", headers=as_user("eng.member"))
+    assert opened.json()["messages"][1]["status"] == "nothing_found"
+
+
+def test_the_database_keeps_statuses_to_answers(company):
+    """Questions have none; answers only the three the API sends."""
+    asked = ask(company, "eng.member")
+    question, answer = company.scalars(
+        select(models.Message)
+        .where(models.Message.conversation_id == asked.conversation_id)
+        .order_by(models.Message.position)
+    ).all()
+    assert (question.status, answer.status) == (None, "answered")
+    for role, status in [("user", "answered"), ("assistant", "maybe")]:
+        with pytest.raises(IntegrityError), company.begin_nested():
+            company.execute(
+                text(
+                    "INSERT INTO messages (conversation_id, position, role, text, status) "
+                    "VALUES (:c, 99, :role, 'x', :status)"
+                ),
+                {"c": asked.conversation_id, "role": role, "status": status},
+            )
 
 
 def test_a_new_grant_also_closes_the_conversation(company, api):

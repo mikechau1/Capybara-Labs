@@ -59,6 +59,9 @@ class Message(BaseModel):
     text: str
     sources: list[Source] = []
     denied: list[DeniedPool] = []
+    # An answer's ChatResponse.status. None on questions, and on answers stored before it was
+    # kept (migration 0009), which the page shows as "answered".
+    status: Literal["answered", "no_access", "nothing_found"] | None = None
 
 
 class Conversation(ConversationSummary):

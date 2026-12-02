@@ -88,8 +88,9 @@ def answered_in(sent_id: str | None, response: dict) -> list[dict]:
 
 def to_turns(conversation: dict) -> list[dict]:
     """The stored messages as the chat page's turns: each question with the answer shown for it.
-    The answer's own text already says when nothing was found or access was missing, so the
-    stored turns are shown as answered."""
+    Each answer keeps its status, so "no access" and "nothing found" show the same notice as
+    when they were asked. An answer stored before the API kept statuses (migration 0009) has
+    none and shows as answered: its own text says when nothing was found or access was missing."""
     messages = conversation["messages"]
     turns = []
     for question, answer in zip(messages[::2], messages[1::2], strict=False):
@@ -101,7 +102,7 @@ def to_turns(conversation: dict) -> list[dict]:
                     "answer": answer["text"],
                     "sources": answer.get("sources", []),
                     "denied": answer.get("denied", []),
-                    "status": "answered",
+                    "status": answer.get("status") or "answered",
                 },
             }
         )
