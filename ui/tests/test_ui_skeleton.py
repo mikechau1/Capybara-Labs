@@ -102,6 +102,7 @@ def test_chat_shows_answer_sources_and_denial(monkeypatch):
     assert not at.exception
     page_text = " ".join(m.value for m in at.markdown)
     assert "Payments are blocked" in page_text
-    assert "Vendor review checklist" in page_text
+    # Titles are plain text, never markdown (card M3-08).
+    assert "Vendor review checklist" in [t.value for t in at.text]
     assert "You don't have access to **Finance tickets**" in page_text
     assert any(b.label == "Request access" for b in at.button)
