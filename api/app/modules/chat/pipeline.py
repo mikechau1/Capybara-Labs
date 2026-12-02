@@ -44,10 +44,11 @@ can offer "Request access", M4-05); "nothing_found" otherwise.
 Audit (step 6). Every request that reached retrieval writes one "chat" event: the question,
 the pools searched, denied and used, the chunks retrieved and cited, and the grants the answer
 relied on. It is committed with the request; if writing it fails, the request fails. If anything
-fails after retrieval, the event is still written (status "failed", and `error`: an LLMError's
-fixed text, which tells a model that failed from one never called, or another error's type)
-before the error is returned, because the chunks may have reached the model. Its departments
-are the asker's plus those of the pools searched and used, never one that was only denied.
+fails after retrieval, the event is still written (status "failed", and `error`: the error's
+type only; LLMOutOfTime means the model was never called, as no time was left) before the
+error is returned, because the chunks may have reached the model. Its departments
+are the asker's plus those of the pools searched and used, never one that was only denied; a
+sub-query that named no department records only where the chunks sent came from (`_searched`).
 
 For M3-06 (conversations): `conversation_id` is the request's own, or a new id; nothing is
 stored yet and no history is sent. Store the conversation and its scope fingerprint here, and
@@ -127,9 +128,10 @@ def answer_question(
         if target is None or target
     ]
     found = [search(db, scope, q.query, target, k=MAX_CHUNKS) for q, target in runs]
-    searched = _searched(runs, found)
     metric_sources = counted.sources() if counted is not None else []
     chunks = metric_sources + _merge(found)[: max(0, MAX_CHUNKS - len(metric_sources))]
+    sent = [c for c in chunks if c not in metric_sources]  # the chunks the model is given
+    searched, searched_broadly = _searched(scope, runs, sent)
     if counted is not None:
         # The pools a count read are read whether or not the answer cites it.
         searched |= frozenset().union(*(c.pools for c in counted.counts))
@@ -150,6 +152,8 @@ def answer_question(
         "departments": [principal.department],
     }
     detail = {"fell_back": planned.fell_back, "sub_queries": len(planned.plan.sub_queries)}
+    if searched_broadly:
+        detail["pools_searched_broadly"] = searched_broadly
     if counted is not None:
         detail["metric"] = {
             "name": counted.metric,
@@ -225,25 +229,29 @@ def _count(
 
 
 def _searched(
-    runs: list[tuple[SubQuery, list[Pool] | None]], found: list[list[RetrievedChunk]]
-) -> frozenset[Pool]:
-    """The pools the audit event records as searched. A sub-query that named a department or
-    source type: the pools it searched, whatever it found, since the question named them. One
-    that named nothing searched the whole scope, which holds every department's public pools;
-    recording all of that would show every such question to every department's owner, so only
-    the pools its chunks came from are recorded."""
-    pools: set[Pool] = set()
-    for (_, target), chunks in zip(runs, found, strict=True):
-        pools |= set(target) if target is not None else {chunk.pool for chunk in chunks}
-    return frozenset(pools)
+    scope: Scope, runs: list[tuple[SubQuery, list[Pool] | None]], sent: list[RetrievedChunk]
+) -> tuple[frozenset[Pool], int]:
+    """The pools the audit event records as searched, and how many pools broad sub-queries
+    searched. A sub-query that named a department records the pools it searched, whatever it
+    found: the question named that department. One that named none (nothing, or only a source
+    type) searched every department's pools; recording all of them would show the question to
+    every department's owner. So for those only the pools of the chunks sent to the model are
+    recorded, and `detail` says how many pools they searched, so the event still tells how wide
+    the search was."""
+    named: set[Pool] = set()
+    broad: set[Pool] = set()
+    for query, target in runs:
+        if query.department is not None and target is not None:
+            named |= set(target)
+        else:
+            broad |= set(target) if target is not None else set(scope.pools)
+    return frozenset(named | {chunk.pool for chunk in sent}), len(broad)
 
 
 def _error(exc: Exception) -> str:
-    """What ended the request, for the audit event. An LLMError's message is fixed text
-    (llm/base.py), e.g. "no time left for the LLM answer call"; any other error is named by its
-    type only, since its message could carry document or model text."""
-    if isinstance(exc, LLMError):
-        return f"{type(exc).__name__}: {exc}"
+    """What ended the request, for the audit event: the error's type only, never its message,
+    which an adapter could one day fill with provider text and the table can't forget. The type
+    is enough: LLMOutOfTime means the model was never called (no time was left)."""
     return type(exc).__name__
 
 

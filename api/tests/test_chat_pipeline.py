@@ -9,6 +9,7 @@ chunk that should not have been retrieved would show up in the answer.
 
 import json
 import time
+import uuid
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -22,7 +23,7 @@ from app.modules.chat import pipeline, planner
 from app.modules.chat.router import get_chat_llm
 from app.modules.chat.schemas import MAX_QUESTION_CHARS, ChatRequest
 from app.modules.llm import RetryingLLM
-from app.modules.llm.base import DraftAnswer, LLMUnavailable
+from app.modules.llm.base import DraftAnswer, LLMUnavailable, Plan, SubQuery
 from app.modules.llm.stub import StubLLM
 from app.modules.retrieval.gateway import RetrievedChunk
 from app.shared.answer_text import plain_text
@@ -279,7 +280,7 @@ def test_a_failed_answer_is_audited_then_reported(company):
         ask(company, "eng.member", llm=RetryingLLM(NoAnswer(), pause_seconds=0))
     [event] = chat_events(company)
     assert event.detail["status"] == "failed"
-    assert event.detail["error"] == "LLMUnavailable: down"
+    assert event.detail["error"] == "LLMUnavailable"  # the type only, never provider text
     assert event.chunks_retrieved and event.chunks_cited == []
 
 
@@ -311,7 +312,7 @@ def test_the_event_tells_a_model_never_called_from_one_that_failed(company):
             deadline=time.monotonic() - 1,
         )
     [event] = chat_events(company)
-    assert event.detail["error"] == "LLMUnavailable: no time left for the LLM answer call"
+    assert event.detail["error"] == "LLMOutOfTime"  # never called, told apart by its type
     assert [c.operation for c in stub.calls] == []  # neither the plan nor the answer was asked
 
 
@@ -423,3 +424,72 @@ def test_an_answer_with_no_valid_citation_is_still_answered(company):
     stub = StubLLM(answers=[DraftAnswer(text="The sources don't cover this.", cited=[])])
     response = ask(company, "eng.member", llm=RetryingLLM(stub, pause_seconds=0))
     assert response.status == "answered" and response.sources == []
+
+
+# Review of #45: who sees a question that named no department
+
+
+def _kept(event) -> set[str]:
+    return {c["department"] for c in event.chunks_retrieved}
+
+
+def test_a_question_naming_only_a_source_type_reaches_only_where_its_chunks_came_from(company):
+    # "Tickets" names every department's tickets: not a department. eng.member can read no
+    # tickets with data (Finance's are internal), so nothing comes back and Finance's owner
+    # must not see the question (#45 review).
+    ask(company, "eng.member", "What do the tickets say?")
+    [event] = chat_events(company)
+    assert event.chunks_retrieved == []
+    assert event.pools_searched == []
+    assert event.departments == ["engineering"]
+    assert event.detail["pools_searched_broadly"] > 0  # but the event says it searched widely
+
+
+def test_a_broad_question_that_finds_nothing_still_says_it_searched(company, monkeypatch):
+    monkeypatch.setattr(pipeline, "search", lambda *a, **kw: [])
+    ask(company, "eng.member", UNTARGETED)
+    [event] = chat_events(company)
+    assert event.pools_searched == []
+    scope = planner_scope(company, "eng.member")
+    assert event.detail["pools_searched_broadly"] == len(scope.pools)
+
+
+def planner_scope(db, user):
+    from app.modules.policies.service import scope_for
+
+    return scope_for(db, DEV_USERS[user])
+
+
+def _found(n: int, department: str) -> RetrievedChunk:
+    return RetrievedChunk(
+        chunk_id=str(uuid.uuid5(uuid.NAMESPACE_URL, f"chunk/{department}/{n}")),
+        document_id=str(uuid.uuid5(uuid.NAMESPACE_URL, f"document/{department}/{n}")),
+        text="t",
+        document_title=f"{department} {n}",
+        department=department,
+        source_type=SourceType.DOCS,
+        sensitivity=Sensitivity.PUBLIC,
+        link="https://example.com",
+    )
+
+
+def test_departments_come_only_from_the_chunks_the_model_was_given(company, monkeypatch):
+    # Two broad sub-queries; the merge keeps 8 of their 16 results. Finance's chunks are all
+    # past the cut, so Finance's owner must not see the question (#45 review).
+    class TwoBroad(StubLLM):
+        def plan(self, question, pool_descriptions, metrics, *, deadline=None):
+            return Plan(sub_queries=[SubQuery(query="a"), SubQuery(query="b")])
+
+    lists = iter(
+        [
+            [_found(n, "engineering") for n in range(8)],
+            [_found(n + 10, "engineering") for n in range(4)]
+            + [_found(n, "finance") for n in range(4)],
+        ]
+    )
+    monkeypatch.setattr(pipeline, "search", lambda *a, **kw: next(lists))
+    ask(company, "eng.member", UNTARGETED, llm=RetryingLLM(TwoBroad(), pause_seconds=0))
+    [event] = chat_events(company)
+    assert _kept(event) == {"engineering"}
+    assert {p["department"] for p in event.pools_searched} == {"engineering"}
+    assert event.departments == ["engineering"]

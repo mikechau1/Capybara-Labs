@@ -46,6 +46,7 @@ from app.modules.llm.base import (
     DraftAnswer,
     LLMBadOutput,
     LLMError,
+    LLMOutOfTime,
     LLMUnavailable,
     Plan,
     Turn,
@@ -53,7 +54,16 @@ from app.modules.llm.base import (
 from app.modules.llm.stub import StubLLM
 from app.modules.retrieval.gateway import RetrievedChunk
 
-__all__ = ["LLM", "LLMBadOutput", "LLMError", "LLMUnavailable", "RetryingLLM", "Turn", "get_llm"]
+__all__ = [
+    "LLM",
+    "LLMBadOutput",
+    "LLMError",
+    "LLMOutOfTime",
+    "LLMUnavailable",
+    "RetryingLLM",
+    "Turn",
+    "get_llm",
+]
 
 log = logging.getLogger(__name__)
 T = TypeVar("T")
@@ -116,7 +126,7 @@ class RetryingLLM:
 
     def _call(self, operation: str, call: Callable[[], T], deadline: float | None) -> T:
         if not self._fits(deadline):
-            raise LLMUnavailable(f"no time left for the LLM {operation} call")
+            raise LLMOutOfTime(f"no time left for the LLM {operation} call")
         attempt = 1
         while True:
             try:
