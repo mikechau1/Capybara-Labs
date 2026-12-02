@@ -139,6 +139,7 @@ def add_turn(
                 text=response.answer,
                 sources=[s.model_dump(mode="json") for s in response.sources],
                 denied=[d.model_dump(mode="json") for d in response.denied],
+                status=response.status,
             ),
         ]
     )
@@ -186,6 +187,7 @@ def get_open(
                 text=m.text,
                 sources=[Source.model_validate(s) for s in m.sources],
                 denied=[DeniedPool.model_validate(d) for d in m.denied],
+                status=m.status,
             )
             for m in messages
         ],

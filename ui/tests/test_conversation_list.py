@@ -3,6 +3,7 @@
 import pytest
 from streamlit.testing.v1 import AppTest
 
+from components.answer import STATUS_MESSAGES
 from components.conversation_list import CLOSED, RESTARTED, to_turns
 from core import api_client
 from core.api_client import ApiError
@@ -98,6 +99,44 @@ def test_stored_messages_become_the_chat_pages_turns():
     assert turn["response"]["answer"] == "Nightly at 02:00 UTC [1]."
     assert turn["response"]["sources"] == [SOURCE]
     assert turn["response"]["conversation_id"] == "c1"
+
+
+def _stored_with(status: str | None) -> dict:
+    question, answer = STORED["messages"]
+    if status is not None:
+        answer = {**answer, "status": status}
+    return {**STORED, "messages": [question, answer]}
+
+
+@pytest.mark.parametrize("status", ["answered", "no_access", "nothing_found"])
+def test_a_reopened_answer_keeps_its_status(status):
+    [turn] = to_turns(_stored_with(status))
+    assert turn["response"]["status"] == status
+
+
+def test_an_answer_stored_before_statuses_were_kept_shows_as_answered():
+    """Answers stored before migration 0009 have no status (null): shown as before."""
+    [turn] = to_turns(_stored_with(None))
+    assert turn["response"]["status"] == "answered"
+    stored = _stored_with(None)
+    stored["messages"][1] = {**stored["messages"][1], "status": None}
+    [turn] = to_turns(stored)
+    assert turn["response"]["status"] == "answered"
+
+
+def test_a_reopened_no_access_answer_says_so_again(monkeypatch):
+    fake = FakeApi()
+
+    def api(method, path, **kwargs):
+        if path == "/conversations/c1":
+            return _stored_with("no_access")
+        return fake(method, path, **kwargs)
+
+    monkeypatch.setattr(api_client, "_request", api)
+    at = AppTest.from_function(_page, kwargs={"me": ME}).run()
+    at.sidebar.button(key="conv-c1").click().run()
+    assert not at.exception
+    assert [e.value for e in at.info] == [STATUS_MESSAGES["no_access"]]
 
 
 def test_selecting_a_conversation_shows_its_messages(monkeypatch):
