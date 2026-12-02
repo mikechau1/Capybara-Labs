@@ -1,0 +1,185 @@
+"""Card M3-06: opening a stored conversation from the chat sidebar (fake API)."""
+
+import pytest
+from streamlit.testing.v1 import AppTest
+
+from components.conversation_list import CLOSED, RESTARTED, to_turns
+from core import api_client
+from core.api_client import ApiError
+
+ME = {
+    "user_id": "u-1",
+    "username": "eng.member",
+    "display_name": "Eli",
+    "department": "engineering",
+    "role": "member",
+    "is_admin": False,
+}
+SOURCE = {
+    "number": 1,
+    "title": "Runbook",
+    "department": "engineering",
+    "source_type": "docs",
+    "link": "https://example.com/r",
+    "snippet": "Nightly at 02:00 UTC.",
+}
+STORED = {
+    "id": "c1",
+    "title": "When does the export run?",
+    "updated_at": "2026-12-01T09:00:00+00:00",
+    "messages": [
+        {"role": "user", "text": "When does the export run?", "sources": [], "denied": []},
+        {"role": "assistant", "text": "Nightly at 02:00 UTC [1].", "sources": [SOURCE],
+         "denied": [{"department": "finance", "source_type": "docs"}]},
+    ],
+}  # fmt: skip
+
+
+class FakeApi:
+    """Lists the open conversations (c1, plus any `listed`), like the API: an answer in a new
+    conversation lists that one and no longer the one asked in, which the API closed."""
+
+    def __init__(self, missing=False, error=None, replies=(), listed=()):
+        self.missing = missing
+        self.error = error
+        self.replies = list(replies)
+        self.asked: list[dict] = []
+        self.listed = ["c1", *listed]
+
+    def __call__(self, method, path, **kwargs):
+        if path == "/conversations":
+            return [
+                {"id": c, "title": f"Conversation {c}", "updated_at": STORED["updated_at"]}
+                for c in self.listed
+            ]
+        if path == "/conversations/c1":
+            if self.error is not None:
+                raise self.error
+            if self.missing:
+                raise ApiError(404, "No conversation with that ID.")
+            return STORED
+        if (method, path) == ("POST", "/chat"):
+            self.asked.append(kwargs["json"])
+            reply = self.replies.pop(0)
+            if reply["conversation_id"] not in self.listed:
+                if kwargs["json"].get("conversation_id") in self.listed:
+                    self.listed.remove(kwargs["json"]["conversation_id"])
+                self.listed.insert(0, reply["conversation_id"])
+            return reply
+        raise ApiError(501, "Not implemented yet.")
+
+
+def _answer(conversation_id: str, text: str) -> dict:
+    return {
+        "conversation_id": conversation_id,
+        "answer": text,
+        "sources": [],
+        "denied": [],
+        "status": "answered",
+    }
+
+
+def _shown(at: AppTest) -> str:
+    return " ".join(e.value for e in [*at.markdown, *at.text])
+
+
+def _page(me: dict) -> None:
+    import streamlit as st
+
+    from views import chat
+
+    st.session_state["me"] = me
+    chat.render()
+
+
+def test_stored_messages_become_the_chat_pages_turns():
+    [turn] = to_turns(STORED)
+    assert turn["question"] == "When does the export run?"
+    assert turn["response"]["answer"] == "Nightly at 02:00 UTC [1]."
+    assert turn["response"]["sources"] == [SOURCE]
+    assert turn["response"]["conversation_id"] == "c1"
+
+
+def test_selecting_a_conversation_shows_its_messages(monkeypatch):
+    monkeypatch.setattr(api_client, "_request", FakeApi())
+    at = AppTest.from_function(_page, kwargs={"me": ME}).run()
+    at.sidebar.button(key="conv-c1").click().run()
+    assert not at.exception
+    assert at.session_state["conversation_id"] == "c1"
+    # Answers are markdown; titles may be plain text (card M3-08 shows them with st.text).
+    page = " ".join(e.value for e in [*at.markdown, *at.text])
+    assert "Nightly at 02:00 UTC" in page and "Runbook" in page
+
+
+def test_a_conversation_closed_meanwhile_starts_afresh(monkeypatch):
+    monkeypatch.setattr(api_client, "_request", FakeApi(missing=True))
+    at = AppTest.from_function(_page, kwargs={"me": ME}).run()
+    at.sidebar.button(key="conv-c1").click().run()
+    assert not at.exception
+    assert at.session_state["conversation_id"] is None
+    assert CLOSED in " ".join(c.value for c in at.sidebar.caption)
+
+
+# After the user's access changed (#35 review)
+
+
+def test_an_answer_in_a_new_conversation_clears_the_old_answers(monkeypatch):
+    # Asked in c1 after a grant was revoked: the API closed c1 and answered in c2. c1's answers
+    # may come from the revoked access, so they leave the page.
+    api = FakeApi(replies=[_answer("c2", "Asked again\\.")])
+    monkeypatch.setattr(api_client, "_request", api)
+    at = AppTest.from_function(_page, kwargs={"me": ME}).run()
+    at.sidebar.button(key="conv-c1").click().run()
+    assert "Nightly at 02:00 UTC" in _shown(at)
+    at.chat_input[0].set_value("And on weekends?").run()
+    assert not at.exception
+    assert api.asked == [{"question": "And on weekends?", "conversation_id": "c1"}]
+    assert at.session_state["conversation_id"] == "c2"
+    assert "Nightly at 02:00 UTC" not in _shown(at) and "Asked again" in _shown(at)
+    assert RESTARTED in " ".join(c.value for c in at.sidebar.caption)
+
+
+def test_an_answer_in_the_same_conversation_keeps_the_earlier_ones(monkeypatch):
+    monkeypatch.setattr(api_client, "_request", FakeApi(replies=[_answer("c1", "Weekends too\\.")]))
+    at = AppTest.from_function(_page, kwargs={"me": ME}).run()
+    at.sidebar.button(key="conv-c1").click().run()
+    at.chat_input[0].set_value("And on weekends?").run()
+    assert not at.exception
+    assert "Nightly at 02:00 UTC" in _shown(at) and "Weekends too" in _shown(at)
+    assert RESTARTED not in " ".join(c.value for c in at.sidebar.caption)
+
+
+@pytest.mark.parametrize(
+    "error", [ApiError(503, "The service is busy."), ApiError(0, "Can't reach the API.")]
+)
+def test_failing_to_open_another_conversation_keeps_this_one(monkeypatch, error):
+    # Only a 404 means "closed". A brief outage must not wipe the chat on screen (#35 review).
+    monkeypatch.setattr(api_client, "_request", FakeApi(error=error, listed=["c0"]))
+    at = AppTest.from_function(_page, kwargs={"me": ME})
+    at.session_state["conversation_id"] = "c0"
+    at.session_state["chat_turns"] = [
+        {"question": "Earlier?", "response": _answer("c0", "Still here\\.")}
+    ]
+    at.run()
+    at.sidebar.button(key="conv-c1").click().run()
+    assert not at.exception
+    assert at.session_state["conversation_id"] == "c0"
+    assert "Still here" in _shown(at)
+    assert error.detail in " ".join(c.value for c in at.sidebar.caption)
+
+
+def test_a_conversation_that_leaves_the_list_takes_its_answers_off_the_page(monkeypatch):
+    # #35 review: a grant was revoked, and the sidebar's list call closed c1. Its answers may
+    # come from the revoked access, so they leave the page at once, not at the next question.
+    api = FakeApi()
+    monkeypatch.setattr(api_client, "_request", api)
+    at = AppTest.from_function(_page, kwargs={"me": ME}).run()
+    at.sidebar.button(key="conv-c1").click().run()
+    assert "Nightly at 02:00 UTC" in _shown(at)
+
+    api.listed.remove("c1")  # closed by the next list call
+    at.run()
+    assert not at.exception
+    assert at.session_state["conversation_id"] is None
+    assert "Nightly at 02:00 UTC" not in _shown(at)
+    assert CLOSED in " ".join(c.value for c in at.sidebar.caption)

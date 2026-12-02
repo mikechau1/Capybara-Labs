@@ -18,7 +18,7 @@ import streamlit as st
 
 from components.answer import render_answer
 from components.common import dev_label, show_api_error
-from components.conversation_list import render_conversation_list
+from components.conversation_list import answered_in, render_conversation_list
 from components.denial_notice import render_denial_notice
 from components.sources_panel import render_source, render_sources_panel
 from core import api_client
@@ -58,7 +58,8 @@ def render() -> None:
                 show_api_error(err)
                 st.text(f"Not answered: {question}")
             else:
-                st.session_state["conversation_id"] = response["conversation_id"]
+                # A new conversation id clears the old answers (access changed, card M3-06).
+                turns = answered_in(conversation_id, response)
                 turns.append({"question": question, "response": response})
                 st.rerun()
 

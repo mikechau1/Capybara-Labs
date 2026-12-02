@@ -50,13 +50,14 @@ error is returned, because the chunks may have reached the model. Its department
 are the asker's plus those of the pools searched and used, never one that was only denied; a
 sub-query that named no department records only where the chunks sent came from (`_searched`).
 
-For M3-06 (conversations): `conversation_id` is the request's own, or a new id; nothing is
-stored yet and no history is sent. Store the conversation and its scope fingerprint here, and
-pass its earlier turns as `history`.
+Conversations (card M3-06, chat/conversations.py): the request's conversation is continued, or
+a new one started (also when the user's access changed since it began: then it is closed). Its
+earlier turns go to the answer step as `history`. The planner sees only one question, so a
+follow-up ("and for engineering?") is planned together with the previous question. The question
+and the answer shown are stored with the audit event, in the same commit.
 """
 
 import logging
-import uuid
 from collections.abc import Iterable, Sequence
 from dataclasses import replace
 from datetime import datetime
@@ -68,9 +69,15 @@ from sqlalchemy.orm import Session
 from app.modules.audit.schemas import AuditEventCreate, ChunkRef
 from app.modules.audit.writer import record
 from app.modules.chat.answering import answer_from_chunks
-from app.modules.chat.planner import describe_pools, plan_question, suggested_pools
+from app.modules.chat.conversations import add_turn, earlier_turns, open_conversation
+from app.modules.chat.planner import (
+    MAX_QUESTION_CHARS,
+    describe_pools,
+    plan_question,
+    suggested_pools,
+)
 from app.modules.chat.schemas import ChatRequest, ChatResponse, DeniedPool
-from app.modules.llm.base import LLM, LLMError, Plan, SubQuery
+from app.modules.llm.base import LLM, LLMError, Plan, SubQuery, Turn
 from app.modules.policies.scope import Scope
 from app.modules.policies.service import scope_for
 from app.modules.retrieval import metrics
@@ -106,9 +113,17 @@ def answer_question(
     deadline: float | None = None,
 ) -> ChatResponse:
     scope = scope_for(db, principal, now)
+    conversation = open_conversation(
+        db, principal, scope, request.conversation_id, request.question
+    )
+    history = earlier_turns(db, conversation)
     pools = describe_pools(*_registered_pools(db))
     planned = plan_question(
-        llm, request.question, pools, metrics=metrics.descriptions(), deadline=deadline
+        llm,
+        _planning_question(request.question, history),
+        pools,
+        metrics=metrics.descriptions(),
+        deadline=deadline,
     )
     counted = _count(db, scope, planned.plan, now, deadline)
 
@@ -151,7 +166,11 @@ def answer_question(
         # that department's owner (audit/models.py).
         "departments": [principal.department],
     }
-    detail = {"fell_back": planned.fell_back, "sub_queries": len(planned.plan.sub_queries)}
+    detail = {
+        "fell_back": planned.fell_back,
+        "sub_queries": len(planned.plan.sub_queries),
+        "conversation_id": str(conversation.id),
+    }
     if searched_broadly:
         detail["pools_searched_broadly"] = searched_broadly
     if counted is not None:
@@ -170,12 +189,17 @@ def answer_question(
         )
     else:
         try:
-            checked = answer_from_chunks(llm, request.question, chunks, [], deadline=deadline)
+            checked = answer_from_chunks(llm, request.question, chunks, history, deadline=deadline)
         except Exception as exc:
             # The chunks may have reached the model: keep a record, whatever failed, then fail
             # the request. `error` tells a call that failed from one never made (no time left).
             failed = detail | {"status": "failed", "error": _error(exc)}
+            just_started = conversation.message_count == 0
+            if just_started:  # deleted below, so the event can't point at it
+                del failed["conversation_id"]
             _audit(db, principal, scope, event, [], counted, failed)
+            if just_started:  # don't leave an empty conversation behind
+                db.delete(conversation)
             db.commit()
             log.warning("chat answer failed", extra={"error": type(exc).__name__})
             if isinstance(exc, LLMError):
@@ -190,15 +214,33 @@ def answer_question(
         if any(c in metric_sources for c in cited):
             text = f"{text}\n\n{to_markdown([Segment('text', METRIC_NOTE)])}"
 
-    _audit(db, principal, scope, event, cited, counted, detail | {"status": status})
-    db.commit()
-    return ChatResponse(
-        conversation_id=request.conversation_id or str(uuid.uuid4()),
+    response = ChatResponse(
+        conversation_id=str(conversation.id),
         answer=text,
         sources=sources,
         denied=[DeniedPool(department=d, source_type=t) for d, t in denied],
         status=status,
     )
+    # Stored first: if the conversation was closed meanwhile, the turn went into a new one,
+    # and both the response and the audit event must name that one.
+    stored_in = add_turn(db, conversation, request.question, response)
+    if stored_in.id != conversation.id:
+        response = response.model_copy(update={"conversation_id": str(stored_in.id)})
+        detail["conversation_id"] = str(stored_in.id)
+    _audit(db, principal, scope, event, cited, counted, detail | {"status": status})
+    db.commit()
+    return response
+
+
+def _planning_question(question: str, history: list[Turn]) -> str:
+    """The question for the planner: with the previous question in front, so a follow-up such
+    as "and for engineering?" is planned with what it follows. Alone if together they'd be
+    longer than the planner takes."""
+    previous = next((t.text for t in reversed(history) if t.role == "user"), None)
+    if previous is None:
+        return question
+    combined = f"{previous}\n{question}"
+    return combined if len(combined) <= MAX_QUESTION_CHARS else question
 
 
 def _count(

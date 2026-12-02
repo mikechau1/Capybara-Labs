@@ -46,6 +46,11 @@ def _chunk(db: Session, src, sensitivity: Sensitivity, tag: str) -> None:
 
 @pytest.fixture
 def company(db: Session) -> Session:
+    return build_company(db)
+
+
+def build_company(db: Session) -> Session:
+    """The demo company described at the top (also used by tests/test_conversations.py)."""
     for department, short in (("engineering", "ENG"), ("finance", "FIN")):
         docs = make.source(db, department, SourceType.DOCS)
         for sensitivity, level in LEVELS.items():
@@ -229,7 +234,12 @@ def test_the_audit_event_describes_the_request(company):
     assert {p["department"] for p in event.pools_used} == {"engineering", "finance"}
     assert set(event.departments) >= {"engineering", "finance"}
     assert event.grant_ids == []
-    assert event.detail == {"fell_back": False, "sub_queries": 2, "status": "answered"}
+    assert event.detail == {
+        "fell_back": False,
+        "sub_queries": 2,
+        "status": "answered",
+        "conversation_id": response.conversation_id,
+    }
 
 
 def test_a_grant_lifts_the_denial_and_is_named_in_the_audit(company):
@@ -355,10 +365,13 @@ def test_the_endpoint_answers_a_logged_in_user(company, api):
     assert body["conversation_id"]
 
 
-def test_the_endpoint_keeps_the_conversation_id_it_was_given(company, api):
-    body = {"question": BOTH, "conversation_id": "conv-1"}
-    response = api.post(CHAT, json=body, headers=as_user("fin.member"))
-    assert response.json()["conversation_id"] == "conv-1"
+def test_the_endpoint_continues_the_conversation_it_was_given(company, api):
+    first = api.post(CHAT, json={"question": BOTH}, headers=as_user("fin.member")).json()
+    body = {"question": "And the restricted ones?", "conversation_id": first["conversation_id"]}
+    again = api.post(CHAT, json=body, headers=as_user("fin.member"))
+    assert again.json()["conversation_id"] == first["conversation_id"]
+    unknown = {"question": BOTH, "conversation_id": "conv-1"}
+    assert api.post(CHAT, json=unknown, headers=as_user("fin.member")).status_code == 404
 
 
 def test_the_endpoint_reports_a_failed_answer_as_unavailable(company, api):
