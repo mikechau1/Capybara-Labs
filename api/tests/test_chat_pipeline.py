@@ -129,6 +129,36 @@ def test_a_question_naming_nothing_searches_the_whole_scope_and_denies_nothing(c
     assert tags(response) == {"ENG-PUB", "ENG-INT", "FIN-PUB"}
 
 
+UNTARGETED = "What happened this week?"  # names no department and no source type
+
+
+def test_an_untargeted_question_records_only_where_its_chunks_came_from(company, monkeypatch):
+    # It searched the whole scope, which holds every department's public pools. Recording all
+    # of that would show every untargeted question to every department's owner (#32 review).
+    real_search = pipeline.search
+
+    def engineering_only(db, scope, query, target_pools=None, k=10, **kw):
+        found = real_search(db, scope, query, target_pools, k, **kw)
+        return [chunk for chunk in found if chunk.department == "engineering"]
+
+    monkeypatch.setattr(pipeline, "search", engineering_only)
+    ask(company, "eng.member", UNTARGETED)
+    [event] = chat_events(company)
+    assert {p["department"] for p in event.pools_searched} == {"engineering"}
+    assert event.departments == ["engineering"]  # Finance's owner doesn't see it
+
+
+def test_an_untargeted_question_that_read_another_departments_data_shows_it_there(company):
+    ask(company, "eng.member", UNTARGETED)
+    [event] = chat_events(company)
+    searched = {(p["department"], p["source_type"], p["sensitivity"]) for p in event.pools_searched}
+    came_from = {
+        (c["department"], c["source_type"], c["sensitivity"]) for c in event.chunks_retrieved
+    }
+    assert searched == came_from
+    assert "finance" in event.departments  # FIN-PUB came back, so Finance's owner sees it
+
+
 def test_search_is_never_given_a_pool_outside_the_scope(company, monkeypatch):
     calls = []
     real_search = pipeline.search

@@ -24,7 +24,9 @@ chat/planner.py for that trade-off).
 Retrieval (step 4). Each sub-query is searched in the scope's pools that match its department
 and source type (or the whole scope when it names neither); the gateway intersects again, so a
 pool outside the scope can never be searched. The lists are merged by rank, one from each in
-turn, without repeats, up to MAX_CHUNKS.
+turn, without repeats, up to MAX_CHUNKS. The audit event's `pools_searched` holds a named
+sub-query's pools, but for one that named nothing only the pools its chunks came from
+(`_searched`), so an untargeted question reaches only the owners whose data it read.
 
 Ticket metrics (step 4, card M4-08). The planner is given the predefined metrics and may name
 one with text parameters; `metrics.compute` checks them and counts only the tickets the user's
@@ -71,7 +73,7 @@ from app.modules.llm.base import LLM, LLMError, Plan, SubQuery
 from app.modules.policies.scope import Scope
 from app.modules.policies.service import scope_for
 from app.modules.retrieval import metrics
-from app.modules.retrieval.gateway import RetrievedChunk, search, searchable_pools
+from app.modules.retrieval.gateway import RetrievedChunk, search
 from app.modules.retrieval.metrics import MetricError, MetricResult
 from app.modules.sources.connectors.base import ConnectorError
 from app.modules.sources.models import Department, Source
@@ -119,12 +121,13 @@ def answer_question(
         if not scope.allows(department, source_type, Sensitivity.INTERNAL)
     )
     targets = [_targets(scope, q) for q in planned.plan.sub_queries]
-    searched = frozenset().union(*(searchable_pools(scope, t) for t in targets))
-    found = [
-        search(db, scope, q.query, target, k=MAX_CHUNKS)
+    runs = [
+        (q, target)
         for q, target in zip(planned.plan.sub_queries, targets, strict=True)
         if target is None or target
     ]
+    found = [search(db, scope, q.query, target, k=MAX_CHUNKS) for q, target in runs]
+    searched = _searched(runs, found)
     metric_sources = counted.sources() if counted is not None else []
     chunks = metric_sources + _merge(found)[: max(0, MAX_CHUNKS - len(metric_sources))]
     if counted is not None:
@@ -219,6 +222,20 @@ def _count(
         )
         counted = replace(counted, counts=counted.counts[:MAX_METRIC_SOURCES])
     return counted
+
+
+def _searched(
+    runs: list[tuple[SubQuery, list[Pool] | None]], found: list[list[RetrievedChunk]]
+) -> frozenset[Pool]:
+    """The pools the audit event records as searched. A sub-query that named a department or
+    source type: the pools it searched, whatever it found, since the question named them. One
+    that named nothing searched the whole scope, which holds every department's public pools;
+    recording all of that would show every such question to every department's owner, so only
+    the pools its chunks came from are recorded."""
+    pools: set[Pool] = set()
+    for (_, target), chunks in zip(runs, found, strict=True):
+        pools |= set(target) if target is not None else {chunk.pool for chunk in chunks}
+    return frozenset(pools)
 
 
 def _error(exc: Exception) -> str:
