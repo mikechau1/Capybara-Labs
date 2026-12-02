@@ -135,6 +135,27 @@ def test_a_deleted_document_cannot_get_chunks(db: Session):
     db.rollback()
 
 
+def test_a_chunk_cannot_be_moved_onto_a_deleted_document(db: Session):
+    src = make.source(db)
+    live, gone = make.document(db, src), make.document(db, src)
+    chunk = make.chunk(db, live, "one", 0)
+    db.execute(update(Document).where(Document.id == gone.id).values(deleted=True))
+    with pytest.raises(IntegrityError, match="is deleted"):
+        db.execute(update(Chunk).where(Chunk.id == chunk.id).values(document_id=gone.id))
+    db.rollback()
+
+
+def test_marking_deleted_and_changing_sensitivity_in_one_update(db: Session):
+    doc = make.document(db, make.source(db), sensitivity=Sensitivity.INTERNAL)
+    make.chunk(db, doc, "one", 0)
+    db.execute(
+        update(Document)
+        .where(Document.id == doc.id)
+        .values(deleted=True, sensitivity=Sensitivity.RESTRICTED)
+    )
+    assert db.scalars(select(Chunk)).all() == []
+
+
 def test_a_revived_document_can_be_chunked_again(db: Session):
     doc = make.document(db, make.source(db))
     db.execute(update(Document).where(Document.id == doc.id).values(deleted=True))

@@ -162,6 +162,31 @@ def test_the_creation_time_is_always_the_databases(db: Session, sent: str):
     assert db.scalar(text("SELECT created_at = now() FROM grants"))
 
 
+def test_a_grant_cannot_be_created_already_revoked(db: Session):
+    make.department(db, "finance")
+    db.execute(
+        text(
+            "INSERT INTO grants (owning_department, grantee_min_role, max_sensitivity,"
+            " created_by, revoked_at) VALUES ('finance', 'member', 'internal', 'me',"
+            " now() + interval '10 years')"
+        )
+    )
+    assert db.scalar(text("SELECT revoked_at IS NULL FROM grants"))
+
+
+def test_an_expiry_past_ten_years_never_reaches_the_table(db: Session):
+    make.department(db, "finance")
+    with pytest.raises(IntegrityError, match="bounded_expiry"):
+        db.execute(
+            text(
+                "INSERT INTO grants (owning_department, grantee_min_role, max_sensitivity,"
+                " created_by, expires_at) VALUES ('finance', 'member', 'internal', 'me',"
+                " '9999-12-31T23:59:59-12:00')"
+            )
+        )
+    db.rollback()
+
+
 def test_a_column_added_later_is_covered_by_the_immutability_trigger(db: Session):
     db.execute(text("ALTER TABLE grants ADD COLUMN note text"))  # rolled back with the test
     make.grant(db)
@@ -219,8 +244,11 @@ def test_active_grants_for_a_user_skip_grants_meant_for_others(db: Session):
     assert len(active_grants(db, now)) == 5
 
 
-def test_revoke_endpoint_rejects_an_id_that_is_not_a_uuid(client):
-    response = client.post("/api/v1/grants/not-a-uuid/revoke", headers={"X-Dev-User": "fin.owner"})
+def test_revoke_endpoint_rejects_an_id_that_is_not_a_uuid(db_client):
+    # The endpoint reads the database since card M4-01, so it needs the client that has one.
+    response = db_client.post(
+        "/api/v1/grants/not-a-uuid/revoke", headers={"X-Dev-User": "fin.owner"}
+    )
     assert response.status_code == 422
 
 
