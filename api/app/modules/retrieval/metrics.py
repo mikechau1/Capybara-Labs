@@ -219,6 +219,8 @@ class MetricResult:
     unreadable: tuple[str, ...]  # departments asked about whose tickets the user can't read
     counted_at: datetime
     window: tuple[datetime, datetime] | None = field(default=None)
+    # Readable departments not counted, by name, because of `max_departments` (see compute).
+    omitted: tuple[str, ...] = ()
 
     def sources(self) -> list[RetrievedChunk]:
         """One citable source per department counted, for the answer step."""
@@ -258,6 +260,11 @@ class MetricResult:
             lines.append(f"Only tickets {filters}.")
         lines += [f"{_label(group)}: {number}." for group, number in count.groups]
         lines.append(f"Total: {count.total}.")
+        if self.omitted:
+            lines.append(
+                f"Not counted, to keep the answer short: {len(self.omitted)} more departments "
+                f"({', '.join(self.omitted)}). This is not every department's count."
+            )
         return "\n".join(lines)
 
 
@@ -297,12 +304,20 @@ def compute(
     now: datetime | None = None,
     connect: Connect | None = None,
     deadline: float | None = None,
+    max_departments: int | None = None,
+    prefer: str | None = None,
 ) -> MetricResult:
     """Run one metric for the user whose scope this is. See the module docstring.
 
-    `deadline` is the request's (a `time.monotonic()` value): the counting queries are cut off
-    by then, and at most QUERY_TIMEOUT_SECONDS, so a slow ticket system can't hold a chat
-    request past its deadline."""
+    `deadline` is the request's (a `time.monotonic()` value). Connecting and every counting
+    statement together get at most QUERY_TIMEOUT_SECONDS, and never past the deadline: each
+    statement's timeout is what is left, so a slow ticket system can't hold a chat request past
+    its deadline however many statements a count needs.
+
+    `max_departments` counts at most that many departments: `prefer` (the asker's own) first,
+    then the rest by name. The ones left out aren't queried at all, so the result (and the
+    audit) covers exactly what was read, and every count's text names them, so the model knows
+    the list is partial."""
     if not isinstance(scope, Scope):  # the same guard as the gateway: never a hand-made list
         raise TypeError("compute needs a Scope from policies.service.scope_for")
     metric, checked = parse(name, params)
@@ -333,24 +348,26 @@ def compute(
         for department in by_department
     }
     unreadable = tuple(sorted(d for d, levels in readable.items() if not levels))
+    order = sorted(
+        (d for d in by_department if readable[d]),
+        key=lambda d: (d != prefer, (names.get(d) or d).lower(), d),
+    )
+    kept = order if max_departments is None else order[:max_departments]
+    omitted = tuple(names.get(d) or d for d in order[len(kept) :])
     counts: list[DepartmentCount] = []
-    to_count = {d: by_department[d] for d in sorted(by_department) if readable[d]}
+    to_count = {d: by_department[d] for d in kept}
     if to_count:
-        connect = connect or _default_connect()
-        timeout = _time_left(deadline)
+        ends = time.monotonic() + _time_left(deadline)  # connecting and every statement
+        connect = connect or _default_connect(ends - time.monotonic())
         try:
             with connect() as tickets:
-                tickets.execute(
-                    text("SELECT set_config('statement_timeout', :ms, true)"),
-                    {"ms": str(int(timeout * 1000))},
-                )
                 for department, department_sources in to_count.items():
                     # Ticket id -> group: a ticket two sources of the department both read
                     # (the same team registered twice) is counted once.
                     found: dict[str, str] = {}
                     for source in department_sources:
                         found |= _tickets(
-                            tickets, metric, checked, source, readable[department], window
+                            tickets, metric, checked, source, readable[department], window, ends
                         )
                     tally: dict[str, int] = {}
                     for group in found.values():
@@ -374,6 +391,7 @@ def compute(
         unreadable=unreadable,
         counted_at=now,
         window=window,
+        omitted=omitted,
     )
 
 
@@ -387,10 +405,20 @@ def _time_left(deadline: float | None) -> float:
     return min(QUERY_TIMEOUT_SECONDS, left)
 
 
-def _default_connect() -> Connect:
+def _default_connect(seconds_left: float) -> Connect:
     from app.config import get_settings
 
-    return connect_to(get_settings().tickets_database_url)
+    return connect_to(get_settings().tickets_database_url, connect_timeout=seconds_left)
+
+
+def _limit(tickets: Connection, ends: float) -> None:
+    """Give the next statement only the time left before `ends`, or give up if there is none."""
+    left = ends - time.monotonic()
+    if left <= 0.05:
+        raise ConnectorError("no time was left to count tickets")
+    tickets.execute(
+        text("SELECT set_config('statement_timeout', :ms, true)"), {"ms": str(int(left * 1000))}
+    )
 
 
 # The group column and every filter come from these fixed fragments; values are bound.
@@ -404,6 +432,7 @@ def _tickets(
     source: Source,
     levels: tuple[Sensitivity, ...],
     window: tuple[datetime, datetime] | None,
+    ends: float,
 ) -> dict[str, str]:
     """{ticket id: group} for one tickets source's team, only tickets at `levels`.
 
@@ -412,6 +441,7 @@ def _tickets(
     team = (source.config or {}).get("department")
     if not isinstance(team, str) or not TEAM.fullmatch(team):
         raise ConnectorError(f"tickets source {source.name!r} has no valid team setting")
+    _limit(tickets, ends)
     if not tickets.scalar(_TEAM_EXISTS, {"team": team}):
         raise ConnectorError(f"the ticket system has no tickets for {source.name!r}'s team")
     where = [
@@ -442,6 +472,7 @@ def _tickets(
         f"SELECT id, {group} AS grp FROM ticketing.tickets "  # noqa: S608 - fixed parts
         f"WHERE {' AND '.join(where)}"
     )
+    _limit(tickets, ends)
     return {row.id: row.grp for row in tickets.execute(sql, values)}
 
 
