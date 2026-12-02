@@ -101,13 +101,16 @@ def test_the_inventory_lists_every_canary_with_its_pool():
             from_files.add(Canary(canary, department, SourceType.DOCS, sensitivity, relative))
     listed = read_inventory()
     assert len(listed) == len(set(listed))  # no row twice
-    assert set(listed) == from_files
+    # Discord rows (card M4-09) are checked against the demo server in test_discord_connector.py.
+    assert {c for c in listed if c.source_type == SourceType.DOCS} == from_files
 
 
 def test_the_seed_sources_point_at_the_seed_folders():
-    assert {s.department_id for s in SOURCES} == set(DEPARTMENTS)
-    for spec in SOURCES:
-        assert (REPO_ROOT / spec.folder).resolve() == (SEED_DOCS / spec.department_id).resolve()
+    docs = [s for s in SOURCES if s.source_type == SourceType.DOCS]
+    assert {s.department_id for s in docs} == set(DEPARTMENTS)
+    for spec in docs:
+        folder = REPO_ROOT / spec.config["folder"]
+        assert folder.resolve() == (SEED_DOCS / spec.department_id).resolve()
 
 
 def test_read_inventory_skips_empty_rows_and_stops_after_the_table(tmp_path: Path):
@@ -141,15 +144,15 @@ def _counts(db: Session) -> tuple[int, int]:
     )
 
 
-def test_seed_registers_both_departments_and_a_docs_source_each(db: Session):
+def test_seed_registers_both_departments_and_a_docs_and_discord_source_each(db: Session):
     result = seed(db)
-    assert (result.departments_added, result.sources_added, result.sources_updated) == (2, 2, 0)
+    assert (result.departments_added, result.sources_added, result.sources_updated) == (2, 4, 0)
     assert {d.id: d.name for d in db.scalars(select(Department))} == DEPARTMENTS
     rows = {s.name: s for s in db.scalars(select(Source))}
     for spec in SOURCES:
         row = rows[spec.name]
-        assert (row.department_id, row.source_type) == (spec.department_id, SourceType.DOCS)
-        assert row.config == {"folder": spec.folder}
+        assert (row.department_id, row.source_type) == (spec.department_id, spec.source_type)
+        assert row.config == spec.config
         assert row.default_sensitivity is None  # an item without a label is restricted
         assert row.last_sync_status == "never"
 
@@ -198,6 +201,6 @@ def test_the_command_saves_and_says_what_to_run_next(db: Session, monkeypatch, c
     monkeypatch.setattr(app_db, "get_engine", lambda: db.connection())
     seed_module.main()
     out = capsys.readouterr().out
-    assert "2 departments and 2 sources added" in out
+    assert "2 departments and 4 sources added" in out
     assert "python -m app.modules.sources.cli --all" in out
-    assert _counts(db) == (2, 2)
+    assert _counts(db) == (2, 4)

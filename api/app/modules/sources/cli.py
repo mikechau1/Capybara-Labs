@@ -1,22 +1,50 @@
-"""Ingestion command. Run with: python -m app.modules.sources.cli --all"""
+"""Ingestion command. Card M2-04 owns this file.
+
+    python -m app.modules.sources.cli --source finance-docs
+    python -m app.modules.sources.cli --all
+    python -m app.modules.sources.cli --all --full    # ignore stored cursors, fetch everything
+
+Prints one summary line per source. Exits 0 if every source ingested, 1 if any failed. Card M4-10
+runs it on a schedule and from the Sources page's "Sync now" button.
+"""
 
 import argparse
+import sys
 
+from app.config import get_settings
 from app.modules.sources import pipeline
+from app.shared.logs import configure_logging
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Ingest company data sources.")
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--source", help="name of one registered source")
     group.add_argument("--all", action="store_true", help="every registered source")
-    args = parser.parse_args()
+    parser.add_argument(
+        "--full",
+        action="store_true",
+        help="ignore the stored cursor and fetch every item again (labels are re-derived for all)",
+    )
+    args = parser.parse_args(argv)
+    configure_logging(get_settings().log_level)
 
     if args.all:
-        pipeline.run_all()
-    else:
-        pipeline.run_ingest(args.source)
+        reports = pipeline.run_all(full=args.full)
+        if not reports:
+            print("No sources registered. Run: python -m app.modules.sources.seed")
+        for report in reports:
+            print(report.summary(), file=sys.stdout if report.ok else sys.stderr)
+        return 0 if all(report.ok for report in reports) else 1
+
+    try:
+        report = pipeline.run_ingest(args.source, full=args.full)
+    except Exception as exc:  # noqa: BLE001 - one line for the operator; details are in the logs
+        print(f"{args.source}: failed: {pipeline.safe_error(exc)}", file=sys.stderr)
+        return 1
+    print(report.summary())
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
