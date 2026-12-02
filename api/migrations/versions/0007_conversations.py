@@ -4,8 +4,8 @@ A conversation belongs to one user and keeps the fingerprint of their scope; the
 when the fingerprint changes. conversations gets the set_updated_at trigger (from 0002), like
 every table with updated_at. The API login's rights come from 0004's default privileges.
 
-Revision ID: 0006
-Revises: 0005
+Revision ID: 0007
+Revises: 0006 (department webhooks, card M4-06)
 Created: 2026-12-01
 """
 
@@ -15,8 +15,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision: str = "0006"
-down_revision: str | None = "0005"
+revision: str = "0007"
+down_revision: str | None = "0006"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
