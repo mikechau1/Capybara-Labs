@@ -21,6 +21,7 @@ from app.modules.audit.models import AuditEvent
 from app.modules.auth.dev_users import DEV_USERS
 from app.modules.chat import pipeline
 from app.modules.chat.schemas import ChatRequest
+from app.modules.llm.base import DraftAnswer
 from app.modules.llm.stub import StubLLM
 from app.modules.policies.scope import Scope
 from app.modules.policies.service import scope_for
@@ -38,6 +39,7 @@ from app.modules.sources.models import Source
 from app.modules.sources.seed import seed
 from app.shared.answer_text import plain_text
 from app.shared.types import Pool, Principal, Role, Sensitivity, SourceType
+from tests import factories as make
 from tests.test_tickets_connector import on
 
 NOW = datetime(2026, 12, 1, 12, 0, tzinfo=UTC)
@@ -426,8 +428,6 @@ def test_a_misconfigured_tickets_source_is_an_error_not_a_zero(company, config):
 
 
 def test_a_team_read_by_two_sources_of_a_department_is_counted_once(company):
-    from tests import factories as make
-
     twin = make.source(company, "finance", SourceType.TICKETS, name="finance-tickets-archive")
     twin.config = {"department": "finance"}
     company.flush()
@@ -524,3 +524,60 @@ def test_a_count_the_model_saw_is_audited_even_when_the_answer_fails(ingested):
         for p in the_chat_event(ingested).pools_searched
     }
     assert ("finance", "tickets", "restricted") in searched
+
+
+# Found in review of #41 by Arda
+
+
+def test_an_uncited_count_still_names_its_department_in_the_audit(ingested):
+    # The question names no Finance pool, so only the count reads Finance's tickets, through a
+    # grant; the answer cites nothing. The Finance owner must still see the event.
+    make.grant(
+        ingested,
+        owning_department="finance",
+        grantee_department="engineering",
+        source_type=SourceType.TICKETS,
+    )
+    ingested.flush()
+    llm = Counting("ticket_count_by_status", {"department": "finance"})
+    llm._answers = [DraftAnswer(text="I can't tell from these.", cited=[])]
+    ask(ingested, "eng.member", llm, "How many engineering docs?")
+    event = the_chat_event(ingested)
+    assert "finance" in event.departments
+    searched = {(p["department"], p["source_type"], p["sensitivity"]) for p in event.pools_searched}
+    assert {("finance", "tickets", "public"), ("finance", "tickets", "internal")} <= searched
+
+
+def test_a_cited_count_records_every_level_it_counted_as_used(ingested):
+    # Only the count is cited, so nothing else can put these pools in pools_used.
+    llm = Counting("ticket_count_by_status", {"department": "finance"})
+    llm._answers = [DraftAnswer(text="Seven [1].", cited=[1])]
+    ask(ingested, "fin.member", llm, "How many engineering docs?")
+    used = {
+        (p["department"], p["source_type"], p["sensitivity"])
+        for p in the_chat_event(ingested).pools_used
+    }
+    assert used == {("finance", "tickets", "public"), ("finance", "tickets", "internal")}
+
+
+def test_a_ticket_dated_after_now_is_outside_the_window(company):
+    company.execute(
+        text(
+            "INSERT INTO ticketing.tickets (id, department, sensitivity, status, priority, title, "
+            "created_at, updated_at) VALUES ('FIN-9002', 'finance', 'public', 'open', 'low', "
+            "'From the future', :t, :t)"
+        ),
+        {"t": NOW + timedelta(days=1)},
+    )
+    result = compute(
+        company,
+        scope_for(company, DEV_USERS["fin.member"]),
+        "tickets_opened_or_closed",
+        {"event": "opened", "days": "30", "department": "finance"},
+        now=NOW,
+        connect=on(company),
+    )
+    keep = lambda t: (  # noqa: E731
+        t["department"] == "finance" and NOW - timedelta(days=30) <= t["created_at"] < NOW
+    )
+    assert counted(result) == expected(company, DEV_USERS["fin.member"], keep)
