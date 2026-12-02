@@ -30,7 +30,7 @@ concurrent revokes hits the trigger's "already revoked" error instead.
 import uuid
 from datetime import datetime
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, String, func, text
+from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, String, Text, func, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db import Base, enum_column
@@ -100,3 +100,66 @@ class Grant(Base):
     created_by: Mapped[str] = mapped_column(String(255))  # user ID of the owner who created it
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+# Statuses an access request can have (card M4-04). Only "pending" is open.
+REQUEST_STATUSES = ("pending", "approved", "denied", "expired", "cancelled")
+_NOT_BLANK = "^[^ \\t\\n\\r\\f\\v](.*[^ \\t\\n\\r\\f\\v])?$"
+
+
+class AccessRequest(Base):
+    """A user asking a department's owners for access to one source type (card M4-04).
+
+    The database enforces the shape, as for grants:
+    - one open (pending) request per user per department and source type (a partial unique
+      index, so two requests sent at once can't both get in);
+    - an approved request always points at the grant it created, and only an approved one does;
+    - a decided request (anything but pending) has a decision time, and an approved or denied
+      one names who decided.
+    The API never deletes rows: the requester's history and the audit log point at them.
+    """
+
+    __tablename__ = "access_requests"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('pending', 'approved', 'denied', 'expired', 'cancelled')",
+            name="known_status",
+        ),
+        CheckConstraint("(status = 'approved') = (grant_id IS NOT NULL)", name="grant_if_approved"),
+        CheckConstraint(
+            "(status = 'pending') = (decided_at IS NULL)", name="decided_unless_pending"
+        ),
+        CheckConstraint(
+            "status NOT IN ('approved', 'denied') OR decided_by IS NOT NULL", name="decider_named"
+        ),
+        CheckConstraint(
+            "char_length(justification) BETWEEN 1 AND 1000", name="justification_length"
+        ),
+        CheckConstraint(f"requester_id ~ '{_NOT_BLANK}'", name="requester_id_not_empty"),
+        Index(
+            "ix_access_requests_one_open",
+            "requester_id",
+            "department",
+            "source_type",
+            unique=True,
+            postgresql_where=text("status = 'pending'"),
+        ),
+        Index("ix_access_requests_department_status", "department", "status"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        primary_key=True, default=uuid.uuid4, server_default=text("gen_random_uuid()")
+    )
+    requester_id: Mapped[str] = mapped_column(String(255), index=True)
+    # The requester's department and role when they asked (not a foreign key: kept as asked).
+    requester_department: Mapped[str] = mapped_column(String(50))
+    requester_role: Mapped[Role] = mapped_column(enum_column(Role, "requester_role"))
+    department: Mapped[str] = mapped_column(ForeignKey("departments.id"))
+    source_type: Mapped[SourceType] = mapped_column(enum_column(SourceType, "source_type"))
+    justification: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(20))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    decided_by: Mapped[str | None] = mapped_column(String(255))
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    note: Mapped[str | None] = mapped_column(Text)
+    grant_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("grants.id"))
