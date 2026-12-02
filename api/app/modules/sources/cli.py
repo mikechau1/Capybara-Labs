@@ -4,8 +4,9 @@
     python -m app.modules.sources.cli --all
     python -m app.modules.sources.cli --all --full    # ignore stored cursors, fetch everything
 
-Prints one summary line per source. Exits 0 if every source ingested, 1 if any failed. Card M4-10
-runs it on a schedule and from the Sources page's "Sync now" button.
+Prints one summary line per source. Exits 0 if every source ingested (or was skipped because it
+was already being synced), 1 if any failed. The scheduler service (card M4-10, scheduler.py)
+does the same as --all on a schedule; the Sources page's "Sync now" runs one source.
 """
 
 import argparse

@@ -45,6 +45,9 @@ class Settings(BaseSettings):
     # The mock ticketing system's database (card M4-07), as a login that can only read it. Holds
     # a password, so only ever from the environment, never stored in a source's config.
     tickets_database_url: str = Field(default="", repr=False)
+    # How often the scheduler service runs `ingest --all` (card M4-10), from the start of one run
+    # to the start of the next. At least 10 s: each run re-reads every source.
+    sync_interval_seconds: int = Field(default=300, ge=10)
 
     @field_validator("log_level", mode="before")
     @classmethod
