@@ -41,9 +41,11 @@ can offer "Request access", M4-05); "nothing_found" otherwise.
 
 Audit (step 6). Every request that reached retrieval writes one "chat" event: the question,
 the pools searched, denied and used, the chunks retrieved and cited, and the grants the answer
-relied on. It is committed with the request; if writing it fails, the request fails. If the
-model fails after retrieval, the event is still written (status "failed") before the error is
-returned, because chunks were already sent to the model.
+relied on. It is committed with the request; if writing it fails, the request fails. If anything
+fails after retrieval, the event is still written (status "failed", and `error`: an LLMError's
+fixed text, which tells a model that failed from one never called, or another error's type)
+before the error is returned, because the chunks may have reached the model. Its departments
+are the asker's plus those of the pools searched and used, never one that was only denied.
 
 For M3-06 (conversations): `conversation_id` is the request's own, or a new id; nothing is
 stored yet and no history is sent. Store the conversation and its scope fingerprint here, and
@@ -139,7 +141,10 @@ def answer_question(
             if not scope.allows(d, t, s)
         ],
         "chunks_retrieved": [_ref(c) for c in chunks if c not in metric_sources],
-        "departments": sorted({principal.department} | {d for d, _ in denied}),
+        # The asker's own; `record` adds those of the pools searched and used. Never a
+        # department that was only denied: a planner's guess must not show the question to
+        # that department's owner (audit/models.py).
+        "departments": [principal.department],
     }
     detail = {"fell_back": planned.fell_back, "sub_queries": len(planned.plan.sub_queries)}
     if counted is not None:
@@ -159,12 +164,16 @@ def answer_question(
     else:
         try:
             checked = answer_from_chunks(llm, request.question, chunks, [], deadline=deadline)
-        except LLMError as exc:
-            # Chunks already went to the model: keep a record of it, then fail the request.
-            _audit(db, principal, scope, event, [], counted, detail | {"status": "failed"})
+        except Exception as exc:
+            # The chunks may have reached the model: keep a record, whatever failed, then fail
+            # the request. `error` tells a call that failed from one never made (no time left).
+            failed = detail | {"status": "failed", "error": _error(exc)}
+            _audit(db, principal, scope, event, [], counted, failed)
             db.commit()
             log.warning("chat answer failed", extra={"error": type(exc).__name__})
-            raise ChatFailed from None
+            if isinstance(exc, LLMError):
+                raise ChatFailed from None
+            raise
         status, text, sources, cited = (
             checked.status,
             checked.text,
@@ -210,6 +219,15 @@ def _count(
         )
         counted = replace(counted, counts=counted.counts[:MAX_METRIC_SOURCES])
     return counted
+
+
+def _error(exc: Exception) -> str:
+    """What ended the request, for the audit event. An LLMError's message is fixed text
+    (llm/base.py), e.g. "no time left for the LLM answer call"; any other error is named by its
+    type only, since its message could carry document or model text."""
+    if isinstance(exc, LLMError):
+        return f"{type(exc).__name__}: {exc}"
+    return type(exc).__name__
 
 
 def _registered_pools(db: Session) -> tuple[dict[str, str], list[tuple[str, SourceType]]]:

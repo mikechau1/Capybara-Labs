@@ -8,6 +8,7 @@ chunk that should not have been retrieved would show up in the answer.
 """
 
 import json
+import time
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -248,7 +249,57 @@ def test_a_failed_answer_is_audited_then_reported(company):
         ask(company, "eng.member", llm=RetryingLLM(NoAnswer(), pause_seconds=0))
     [event] = chat_events(company)
     assert event.detail["status"] == "failed"
+    assert event.detail["error"] == "LLMUnavailable: down"
     assert event.chunks_retrieved and event.chunks_cited == []
+
+
+def test_any_failure_after_the_chunks_reached_the_model_is_audited(company):
+    # Not only an LLMError: an SDK error an adapter didn't wrap must not roll the event back
+    # (#32 review). The request still fails, with the error as it is.
+    class Broken(StubLLM):
+        def answer(self, *args, **kwargs):
+            raise RuntimeError("SECRET from a provider SDK")
+
+    with pytest.raises(RuntimeError):
+        ask(company, "eng.member", llm=RetryingLLM(Broken(), pause_seconds=0))
+    [event] = chat_events(company)
+    assert event.detail["status"] == "failed"
+    assert event.detail["error"] == "RuntimeError"  # its type only: the message could hold data
+    assert event.chunks_retrieved and event.chunks_cited == []
+
+
+def test_the_event_tells_a_model_never_called_from_one_that_failed(company):
+    # With the deadline already passed, RetryingLLM refuses without calling the provider. The
+    # event records why, so it doesn't read as if the chunks were sent (#32 review).
+    stub = StubLLM()
+    with pytest.raises(pipeline.ChatFailed):
+        pipeline.answer_question(
+            company,
+            RetryingLLM(stub, pause_seconds=0),
+            DEV_USERS["eng.member"],
+            ChatRequest(question=BOTH),
+            deadline=time.monotonic() - 1,
+        )
+    [event] = chat_events(company)
+    assert event.detail["error"] == "LLMUnavailable: no time left for the LLM answer call"
+    assert [c.operation for c in stub.calls] == []  # neither the plan nor the answer was asked
+
+
+def test_a_department_that_was_only_denied_is_not_in_the_events_departments(company, monkeypatch):
+    # Today a denied department's public pool is searched too, which puts it in `departments`
+    # anyway. Without that, the denial alone must not show the question to that department's
+    # owner (audit/models.py; #32 review).
+    original = pipeline._targets
+    monkeypatch.setattr(
+        pipeline,
+        "_targets",
+        lambda scope, q: [] if q.department == "finance" else original(scope, q),
+    )
+    response = ask(company, "eng.member")
+    assert denied(response) == [("finance", "docs")]
+    [event] = chat_events(company)
+    assert event.departments == ["engineering"]
+    assert {(p["department"]) for p in event.pools_denied} == {"finance"}
 
 
 # The endpoint
