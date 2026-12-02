@@ -20,6 +20,11 @@ The documents behind the chunks returned are named by title (`document_titles`).
 document keeps its row and its title. Chunk text is never read.
 
 Reading writes nothing, including no audit event of its own.
+
+Stored rows are read through the write-time model (AuditEventView extends AuditEventCreate),
+so its validators run again. Every row came in through `audit.writer.record` with those same
+validators, and the API's login can only insert, so today they all pass. A validator made
+stricter later must come with a check of the stored rows, or one bad row fails the page.
 """
 
 import uuid
@@ -71,7 +76,9 @@ def list_events(db: Session, principal: Principal, filters: Filters) -> list[Aud
 
     events = [AuditEventView.model_validate(row, from_attributes=True) for row in rows]
     if own is not None:
-        owned = _grants_owned_by(db, own, {g for e in events for g in e.grant_ids})
+        named = {g for e in events for g in e.grant_ids}
+        named |= {g for e in events if (g := _detail_grant(e.detail)) is not None}
+        owned = _grants_owned_by(db, own, named)
         events = [_trimmed(e, own, owned) for e in events]
     return _with_titles(db, events)
 
@@ -100,19 +107,32 @@ def _trimmed(event: AuditEventView, department: str, owned: set[uuid.UUID]) -> A
             "chunks_cited": mine(event.chunks_cited),
             "grant_ids": [g for g in event.grant_ids if g in owned],
             "departments": [department],
-            "detail": _detail_for(event.detail, department),
+            "detail": _detail_for(event.detail, department, owned),
         }
     )
 
 
-def _detail_for(detail: dict, department: str) -> dict:
-    """`detail` as an owner sees it. A ticket count (card M4-08) lists every department it
-    counted in `detail["metric"]["departments_counted"]`; an owner sees only their own."""
+def _detail_for(detail: dict, department: str, owned: set[uuid.UUID]) -> dict:
+    """`detail` as an owner sees it, by the same rules as the rest of the event:
+    - a grant id (`detail["grant_id"]`, e.g. on an approved access request) only if their
+      department owns that grant, as with `grant_ids`;
+    - a ticket count (card M4-08) lists every department it counted in
+      `detail["metric"]["departments_counted"]`; an owner sees only their own."""
+    if "grant_id" in detail and _detail_grant(detail) not in owned:
+        detail = {key: value for key, value in detail.items() if key != "grant_id"}
     metric = detail.get("metric")
     if not isinstance(metric, dict) or not isinstance(metric.get("departments_counted"), list):
         return detail
     counted = [d for d in metric["departments_counted"] if d == department]
     return detail | {"metric": metric | {"departments_counted": counted}}
+
+
+def _detail_grant(detail: dict) -> uuid.UUID | None:
+    """The grant `detail` names, if any (stored as text)."""
+    try:
+        return uuid.UUID(str(detail["grant_id"])) if detail.get("grant_id") else None
+    except ValueError:
+        return None
 
 
 def _grants_owned_by(db: Session, department: str, ids: set[uuid.UUID]) -> set[uuid.UUID]:

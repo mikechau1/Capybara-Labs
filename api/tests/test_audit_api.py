@@ -297,6 +297,35 @@ def test_an_owner_sees_only_their_department_in_a_ticket_counts_detail(
     assert _one(_get(db_client, "app.admin"), event)["detail"]["metric"] == metric
 
 
+def test_an_owner_sees_a_grant_id_in_detail_only_when_their_department_owns_it(
+    db: Session, db_client: TestClient
+):
+    # An approved access request names both departments; its detail names the grant it made,
+    # which the requested department owns. The requester's department owner gets that id
+    # trimmed from `detail`, as from `grant_ids` (#36 review).
+    make.department(db, "engineering")
+    make.department(db, "finance")
+    fin_grant = make.grant(
+        db, "finance", grantee_department="engineering", source_type=SourceType.TICKETS
+    )
+    detail = {"request_id": "r-1", "source_type": "tickets", "grant_id": str(fin_grant.id)}
+    event = record(
+        db,
+        AuditEventCreate.by(
+            DEV_USERS["fin.owner"],
+            "access_request_approved",
+            departments=["finance", "engineering"],
+            detail=detail,
+        ),
+    )
+    db.commit()
+
+    engineering = _one(_get(db_client, "eng.owner"), event)["detail"]
+    assert engineering == {"request_id": "r-1", "source_type": "tickets"}
+    assert _one(_get(db_client, "fin.owner"), event)["detail"] == detail
+    assert _one(_get(db_client, "app.admin"), event)["detail"] == detail
+
+
 def test_events_without_chunks_have_no_titles(log: Log, db_client: TestClient):
     assert _one(_get(db_client, "app.admin"), log.grant_created)["document_titles"] == {}
 

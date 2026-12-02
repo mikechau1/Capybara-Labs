@@ -1,7 +1,8 @@
 """Card M4-03: the Audit log page, against a fake audit API (the real one is in this card too:
 api/app/modules/audit/reader.py decides what each reader sees; the page only shows it)."""
 
-from datetime import date
+import json
+from datetime import date, datetime, timedelta
 
 import pytest
 from streamlit.testing.v1 import AppTest
@@ -154,11 +155,16 @@ def test_no_events(monkeypatch):
     assert "No events match these filters." in [c.value for c in at.caption]
 
 
-def test_a_full_page_says_older_events_are_hidden(monkeypatch):
-    at = run(monkeypatch, FakeApi(events=[CHAT] * LIMIT))
-    assert any("newest 200" in c.value for c in at.caption)
-    at = run(monkeypatch, FakeApi(events=[CHAT]))
-    assert not any("newest" in c.value for c in at.caption)
+def test_more_than_a_page_says_older_events_exist_and_exactly_a_page_does_not(monkeypatch):
+    # The page asks for LIMIT + 1, so it knows whether more exist (#36 review).
+    at = run(monkeypatch, FakeApi(events=many(LIMIT + 1)))
+    assert len(table(at)) == LIMIT
+    assert any("Older events" in c.value for c in at.caption)
+    assert [b for b in at.button if b.key == "audit_older"]
+    at = run(monkeypatch, FakeApi(events=many(LIMIT)))
+    assert len(table(at)) == LIMIT
+    assert not any("Older events" in c.value for c in at.caption)
+    assert not [b for b in at.button if b.key == "audit_older"]
 
 
 @pytest.mark.parametrize(
@@ -182,14 +188,14 @@ def test_an_owner_gets_no_department_box_and_is_told_what_they_see(monkeypatch):
     at = run(monkeypatch, api)
     assert [t.label for t in at.text_input] == ["User ID"]
     assert any("touched Finance" in c.value for c in at.caption)
-    assert api.params == [{"limit": LIMIT}]
+    assert api.params == [{"limit": LIMIT + 1}]
 
 
 def test_an_admin_can_filter_by_department(monkeypatch):
     api = FakeApi()
     at = run(monkeypatch, api, ADMIN)
     at.text_input(key="audit_department").input("  Finance ").run()
-    assert api.params[-1] == {"limit": LIMIT, "department": "finance"}
+    assert api.params[-1] == {"limit": LIMIT + 1, "department": "finance"}
 
 
 def test_user_and_event_type_filters_are_sent(monkeypatch):
@@ -198,7 +204,7 @@ def test_user_and_event_type_filters_are_sent(monkeypatch):
     at.text_input(key="audit_user").input(" u-eng-member ").run()
     at.selectbox(key="audit_type").select("grant_revoked").run()
     assert api.params[-1] == {
-        "limit": LIMIT,
+        "limit": LIMIT + 1,
         "user_id": "u-eng-member",
         "event_type": "grant_revoked",
     }
@@ -210,7 +216,7 @@ def test_a_date_range_is_sent_as_whole_utc_days(monkeypatch):
     at.date_input(key="audit_from").set_value(date(2026, 12, 1)).run()
     at.date_input(key="audit_to").set_value(date(2026, 12, 3)).run()
     assert api.params[-1] == {
-        "limit": LIMIT,
+        "limit": LIMIT + 1,
         "since": "2026-12-01T00:00:00+00:00",
         "until": "2026-12-04T00:00:00+00:00",
     }
@@ -231,3 +237,74 @@ def test_every_pool_is_listed_once():
     eng_docs = {"department": "engineering", "source_type": "docs", "sensitivity": "public"}
     row = event_row({**CHAT, "pools_searched": [eng_docs, FIN_TICKETS, eng_docs]})
     assert row["Searched"] == "Engineering docs (public); Finance tickets (internal)"
+
+
+# Review of #36: every event of a busy day can be reached
+
+
+def many(count: int, start: str = "2026-12-01T18:00:00+00:00", same_at: set | None = None) -> list:
+    """`count` chat events, newest first, a second apart. Indexes in `same_at` share the `at` of
+    the event before them."""
+    events, at = [], datetime.fromisoformat(start)
+    for i in range(count):
+        if i and i not in (same_at or set()):
+            at -= timedelta(seconds=1)
+        events.append({**CHAT, "id": f"e{i:04d}", "at": at.isoformat()})
+    return events
+
+
+class PagingApi(FakeApi):
+    """The audit API's order and limits: newest first, `at < until`, at most `limit`."""
+
+    def __call__(self, method, path, **kwargs):
+        params = kwargs.get("params") or {}
+        self.params.append(params)
+        found = self.events
+        if "until" in params:
+            until = datetime.fromisoformat(params["until"])
+            found = [e for e in found if datetime.fromisoformat(e["at"]) < until]
+        return found[: params["limit"]]
+
+
+def test_older_events_are_reached_page_by_page(monkeypatch):
+    api = PagingApi(events=many(450))
+    at = run(monkeypatch, api)
+    seen = list(at.session_state["audit_shown"])
+    assert len(seen) == LIMIT
+    at.button(key="audit_older").click().run()
+    assert len(at.session_state["audit_shown"]) == LIMIT
+    seen += at.session_state["audit_shown"]
+    at.button(key="audit_older").click().run()
+    seen += at.session_state["audit_shown"]
+    assert len(at.session_state["audit_shown"]) == 50
+    assert not [b for b in at.button if b.key == "audit_older"]  # nothing older left
+    assert seen == [e["id"] for e in api.events]  # every event, once, in order
+    at.button(key="audit_newest").click().run()
+    assert at.session_state["audit_shown"] == seen[:LIMIT]
+
+
+def test_events_at_the_same_moment_across_a_page_break_are_shown_once(monkeypatch):
+    # The 200th and 201st events share their time: the next page starts at that moment again
+    # (reader.py: allow for overlap), and drops the ones already shown.
+    api = PagingApi(events=many(260, same_at={LIMIT, LIMIT + 1}))
+    at = run(monkeypatch, api)
+    first = list(at.session_state["audit_shown"])
+    at.button(key="audit_older").click().run()
+    second = list(at.session_state["audit_shown"])
+    assert first + second == [e["id"] for e in api.events]
+
+
+def test_changing_the_filters_starts_again_from_the_newest(monkeypatch):
+    api = PagingApi(events=many(450))
+    at = run(monkeypatch, api)
+    at.button(key="audit_older").click().run()
+    assert "until" in api.params[-1]
+    at.selectbox(key="audit_type").select("chat").run()
+    assert "until" not in api.params[-1]
+    assert at.session_state["audit_shown"][0] == "e0000"
+
+
+def test_nested_details_read_as_json():
+    metric = {"name": "ticket_count_by_status", "params": {"department": "finance"}}
+    row = event_row({**CHAT, "detail": {"fell_back": False, "metric": metric}})
+    assert row["Details"] == f"fell_back: false, metric: {json.dumps(metric)}"

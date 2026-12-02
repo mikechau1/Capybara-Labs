@@ -6,10 +6,11 @@ its part. The page shows document titles, never chunk text (the API never sends 
 
 Regions: filters (user ID, department for admins, event type, a date range) and the events
 table, newest first. Dates are whole days in UTC: From 1 December to 3 December covers
-1 December 00:00 up to 4 December 00:00. At most LIMIT events are shown; narrow the filters to
-reach older ones.
+1 December 00:00 up to 4 December 00:00. LIMIT events are shown at a time; "Older events" shows
+the next ones, so every event in the range can be reached, however busy the day.
 """
 
+import json
 from datetime import UTC, date, datetime, time, timedelta
 
 import streamlit as st
@@ -29,6 +30,9 @@ EVENT_WORDS = {
 }
 EVENT_TYPES = list(EVENT_WORDS)
 LIMIT = 200
+MAX_LIMIT = 500  # the API's (api/app/modules/audit/reader.py)
+_PAGE = "audit_page"  # the older page being shown: {"filters", "until", "skip"}
+_SHOWN = "audit_shown"  # ids of the events on screen, newest first
 
 
 def render() -> None:
@@ -42,17 +46,38 @@ def render() -> None:
         return
 
     # ---- REGION: events table ----
+    page = _current_page(params)
+    query = {**params, "limit": LIMIT + 1}  # one more than shown: says whether older ones exist
+    if page is not None:
+        query["until"] = _earlier(params.get("until"), page["until"])
+        # Room for the events at the boundary that are shown already and dropped below.
+        query["limit"] = min(LIMIT + 1 + len(page["skip"]), MAX_LIMIT)
     try:
-        events = api_client.get("/audit", params=params)
+        events = api_client.get("/audit", params=query)
     except api_client.ApiError as err:
         show_api_error(err)
         return
+    if page is not None:
+        events = [e for e in events if e["id"] not in page["skip"]]
+    older = len(events) > LIMIT
+    events = events[:LIMIT]
+    st.session_state[_SHOWN] = [e["id"] for e in events]
     if not events:
         st.caption("No events match these filters.")
-        return
-    if len(events) >= LIMIT:
-        st.caption(f"Showing the newest {LIMIT} events. Narrow the filters to see older ones.")
-    st.dataframe([event_row(e) for e in events], hide_index=True)
+    else:
+        if older:
+            st.caption(
+                f"Older events match these filters too: Older events shows the next {LIMIT}."
+            )
+        st.dataframe([event_row(e) for e in events], hide_index=True)
+
+    newest, earlier = st.columns(2)
+    if page is not None and newest.button("Newest events", key="audit_newest"):
+        st.session_state.pop(_PAGE, None)
+        st.rerun()
+    if older and earlier.button("Older events", key="audit_older"):
+        st.session_state[_PAGE] = _next_page(params, events)
+        st.rerun()
 
 
 def _filters(me: dict) -> dict | None:
@@ -106,8 +131,51 @@ def event_row(event: dict) -> dict:
         "Cited": _documents(event.get("chunks_cited", []), titles),
         "Retrieved": _documents(event.get("chunks_retrieved", []), titles),
         "Grants": ", ".join(event.get("grant_ids", [])),
-        "Details": ", ".join(f"{k}: {v}" for k, v in (event.get("detail") or {}).items()),
+        "Details": ", ".join(f"{k}: {_value(v)}" for k, v in (event.get("detail") or {}).items()),
     }
+
+
+def _current_page(params: dict) -> dict | None:
+    """The older page being shown, if it was for these filters; changing them starts again from
+    the newest events."""
+    page = st.session_state.get(_PAGE)
+    if page is not None and page["filters"] == _signature(params):
+        return page
+    st.session_state.pop(_PAGE, None)
+    return None
+
+
+def _next_page(params: dict, events: list[dict]) -> dict:
+    """The page before the oldest event shown. It starts at that event's moment again, because
+    events can share a time and `at` alone isn't safe to page on (reader.py: allow for overlap),
+    and skips the ones already shown there."""
+    moment = _parse(events[-1]["at"])
+    return {
+        "filters": _signature(params),
+        "until": (moment + timedelta(microseconds=1)).isoformat(),
+        "skip": [e["id"] for e in events if _parse(e["at"]) == moment],
+    }
+
+
+def _signature(params: dict) -> str:
+    return json.dumps(params, sort_keys=True)
+
+
+def _earlier(first: str | None, second: str) -> str:
+    if first is None:
+        return second
+    return first if _parse(first) <= _parse(second) else second
+
+
+def _parse(value: str) -> datetime:
+    parsed = datetime.fromisoformat(value)
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+
+
+def _value(value: object) -> str:
+    """A detail's value as text: strings as they are, anything else (numbers, flags, nested
+    objects such as M4-08's metric) as JSON rather than Python's repr."""
+    return value if isinstance(value, str) else json.dumps(value)
 
 
 def _pools(pools: list[dict]) -> str:
