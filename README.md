@@ -88,7 +88,7 @@ AUTH_MODE=dev streamlit run app.py
 
 ### Loading company data
 
-With the stack running, register the demo company's sources (card M2-06), then ingest them (cards M2-04, M2-05, M4-09):
+With the stack running, register the demo company's sources (card M2-06), then ingest them (cards M2-04, M2-05, M4-07, M4-09):
 
 ```bash
 docker compose run --rm api python -m app.modules.sources.seed
@@ -97,6 +97,7 @@ docker compose run --rm api python -m app.modules.sources.cli --all
 
 - Ingestion reads every registered source and fills the search tables. The seed docs come from `seed/docs/`, which Compose mounts into the API container.
 - The demo's Discord sources replay a saved copy of the demo server (`seed/discord/`), so no bot token is needed. To connect a live server, see [docs/discord-setup.md](docs/discord-setup.md).
+- The tickets sources read a mock ticketing system, a database of its own that the `db` service creates from `seed/tickets/` on a new volume. On an older volume, add it once with `docker compose up -d db`, then `docker compose exec db sh /docker-entrypoint-initdb.d/02-ticketing.sh`. See [seed/tickets/README.md](seed/tickets/README.md).
 - `--source finance-docs` runs one source; `--full` ignores the stored cursor and fetches everything again.
 - It prints one line per source and exits 1 if any failed. Running it again reads only files that changed.
 - After that you don't need to run it yourself. The `scheduler` service runs the same thing every five minutes (`SYNC_INTERVAL_SECONDS` in `.env`). One failing source doesn't stop the others.
@@ -138,7 +139,10 @@ ruff check . && ruff format --check .
 | `modules/sources/router.py` | Sources list, Sync now | M4-10 |
 | `modules/retrieval/gateway.py` | The only reader of chunks | M2-07 |
 | `modules/llm/` | Model interface, stub, provider adapter | M3-01, M3-02 |
-| `modules/chat/pipeline.py` | The fixed question pipeline | M3-03, M3-04, M3-05 |
+| `modules/llm/prompts.py` | What the model is sent to plan and to answer | M3-03, M3-04 |
+| `modules/chat/planner.py` | Planner step: where to search, checked | M3-03 |
+| `modules/chat/answering.py` | Answer step: checks every citation | M3-04 |
+| `modules/chat/pipeline.py` | The fixed question pipeline | M3-03, M3-05 |
 | `modules/chat/router.py` | `/chat`, conversations | M3-05, M3-06 |
 | `modules/audit/` | Audit writer; audit API | M3-07; M4-03 |
 | `modules/notify/` | Discord webhook to department owners | M4-06 |
@@ -192,7 +196,9 @@ Pages each role sees (hiding is a convenience; the API enforces permissions):
 | `docker-compose.yml` | Local stack | M1-02 |
 | `infra/keycloak/` | Realm export | M1-05 |
 | `seed/` | Mock company data and the canary inventory | M2-06, M4-07, M4-09 |
-| `.github/workflows/ci.yml` | Lint and tests on every pull request | M1-08 |
+| `eval/` | Golden questions and the retrieval check, run by hand ([docs/retrieval-check.md](docs/retrieval-check.md)) | M5-01 |
+| `.github/workflows/ci.yml` | Lint, dependency scan and tests on every pull request | M1-08, M1-09 |
+| `.github/workflows/dependency-scan.yml` | Daily scan of Python packages and Docker images | M1-09 |
 
 ## Demo users (dev mode)
 

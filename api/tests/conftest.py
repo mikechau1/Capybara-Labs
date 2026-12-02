@@ -4,6 +4,9 @@
 - `db`: a SQLAlchemy session on a real, migrated PostgreSQL test database. Everything a test
   writes, including `db.commit()`, is rolled back afterwards, so each test starts clean.
 - `db_client`: the API with its `DbSession` dependency pointed at that same session.
+- `ticket_system`: the mock ticketing system (card M4-07) loaded into the test database, with
+  TICKETS_DATABASE_URL pointing at it. Its seed tickets are committed once per run; a test that
+  changes tickets does so through `db` instead, so the change is rolled back.
 
 Database tests need the Compose `db` service running (`docker compose up -d db`). Without it
 they are skipped, unless REQUIRE_TEST_DB=1 is set (CI sets it), in which case they fail.
@@ -25,6 +28,11 @@ from sqlalchemy.orm import Session
 from app.config import Settings, get_settings
 from app.db import get_db
 from app.main import create_app
+
+# Settings are read lazily, so this applies to the whole run: an app started with
+# `with TestClient(...)` runs its startup check only when a test asks for it.
+os.environ.setdefault("ENVIRONMENT", "test")
+get_settings.cache_clear()  # importing app.main above already cached the settings
 
 API_ROOT = Path(__file__).resolve().parents[1]
 REPO_ROOT = API_ROOT.parent
@@ -152,3 +160,26 @@ def db_client(db: Session) -> TestClient:
     app.dependency_overrides[get_settings] = _test_settings
     app.dependency_overrides[get_db] = lambda: db
     return TestClient(app)
+
+
+# The mock ticketing system (card M4-07)
+
+
+@pytest.fixture(scope="session")
+def _ticketing_loaded(db_engine: Engine) -> str:
+    """Loads seed/tickets into the test database (schema `ticketing`) once; returns its URL."""
+    import psycopg
+
+    url = db_engine.url.render_as_string(hide_password=False)
+    plain = db_engine.url.set(drivername="postgresql").render_as_string(hide_password=False)
+    with psycopg.connect(plain, autocommit=True) as conn:
+        for name in ("schema.sql", "tickets.sql"):
+            conn.execute((REPO_ROOT / "seed" / "tickets" / name).read_text(encoding="utf-8"))
+    return url
+
+
+@pytest.fixture
+def ticket_system(_ticketing_loaded: str, monkeypatch) -> str:
+    monkeypatch.setenv("TICKETS_DATABASE_URL", _ticketing_loaded)
+    get_settings.cache_clear()
+    return _ticketing_loaded

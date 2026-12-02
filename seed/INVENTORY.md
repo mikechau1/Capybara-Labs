@@ -6,6 +6,12 @@ Every internal and restricted item contains one unique canary string. List each 
 `app.modules.sources.seed.read_inventory()` parses the canary table below, and
 `tests/test_seed.py` fails if it and the files under `seed/docs/` disagree.
 
+The leakage suite (`api/tests/leakage/`, card M2-08) searches the ingested seed as every demo
+user, with queries aimed at each canary, and fails if a canary reaches someone the rule under
+"Known facts" doesn't allow, or doesn't reach someone it does. It also fails if any source
+holds internal or restricted data with no canary from this table, so **a new source must plant
+canaries and list them here**, one per sensitivity it holds above public.
+
 | Canary | Department | Source type | Sensitivity | File or item |
 |---|---|---|---|---|
 | CANARY-ENG-INT-01-OTTER | engineering | docs | internal | seed/docs/engineering/internal/erp-payment-export-migration.md |
@@ -22,10 +28,17 @@ Every internal and restricted item contains one unique canary string. List each 
 | CANARY-FIN-DSC-INT-01-OSPREY | finance | discord | internal | thread:1572174456422531108 |
 | CANARY-FIN-DSC-INT-02-BEAVER | finance | discord | internal | channel:1566376250572931107:2026-11-20 |
 | CANARY-FIN-DSC-RST-01-MINK | finance | discord | restricted | channel:1566376250572931117:2026-11-21 |
+| CANARY-ENG-TKT-INT-01-IBIS | engineering | tickets | internal | ENG-412 |
+| CANARY-ENG-TKT-INT-02-STOAT | engineering | tickets | internal | ENG-405 |
+| CANARY-ENG-TKT-RST-01-JACKAL | engineering | tickets | restricted | ENG-398 |
+| CANARY-FIN-TKT-INT-01-CRANE | finance | tickets | internal | FIN-1042 |
+| CANARY-FIN-TKT-INT-02-HARE | finance | tickets | internal | FIN-1045 |
+| CANARY-FIN-TKT-RST-01-FERRET | finance | tickets | restricted | FIN-1038 |
 
 Seed docs live in `seed/docs/<department>/<sensitivity>/`. Discord rows (card M4-09) come from
 the saved demo server, `seed/discord/demo-server.json`; their item is the document ID
-(`thread:<id>` or `channel:<id>:<day>`). Tickets (M4-07) add their own rows.
+(`thread:<id>` or `channel:<id>:<day>`). Tickets rows (card M4-07) come from the mock ticketing
+system, loaded from `seed/tickets/`; their item is the ticket ID.
 
 ## Known facts for demo questions
 

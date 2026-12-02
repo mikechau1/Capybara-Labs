@@ -4,13 +4,22 @@
 
 services:
   db:
-    image: pgvector/pgvector:0.8.0-pg16
+    image: pgvector/pgvector:0.8.7-pg16
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-capybara}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-capybara}
       POSTGRES_DB: ${POSTGRES_DB:-capybara}
+      # The API's limited login, created by infra/postgres/init on a fresh volume (card M3-07).
+      APP_DB_USER: ${APP_DB_USER:-capybara_api}
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD:-capybara_api}
+      # The mock ticketing system's read-only login, created with it (card M4-07).
+      TICKETS_DB_USER: ${TICKETS_DB_USER:-tickets_reader}
+      TICKETS_DB_PASSWORD: ${TICKETS_DB_PASSWORD:-tickets_reader}
     volumes:
       - dbdata:/var/lib/postgresql/data
+      - ./infra/postgres/init:/docker-entrypoint-initdb.d:ro
+      # The mock ticketing system's schema and seed tickets, loaded by init (card M4-07).
+      - ./seed/tickets:/seed/tickets:ro
     ports:
       # Port on your machine; set POSTGRES_HOST_PORT in .env if 5432 is already taken.
       - "${POSTGRES_HOST_PORT:-5432}:5432"
@@ -21,7 +30,7 @@ services:
 
   # Only started with --profile sso, so nobody needs Keycloak until cards M1-05..M1-07.
   idp:
-    image: quay.io/keycloak/keycloak:26.0.7
+    image: quay.io/keycloak/keycloak:26.8.2
     profiles: ["sso"]
     command: start-dev --import-realm
     environment:
@@ -72,6 +81,14 @@ services:
     env_file:
       - path: .env
         required: false
+    # Only `migrate` and `db` get the owner's credentials (card M3-07).
+    environment:
+      MIGRATION_DATABASE_URL: ""
+      TEST_DATABASE_URL: ""
+      POSTGRES_USER: ""
+      POSTGRES_PASSWORD: ""
+      # The tickets connector's read-only login on the mock ticketing system (card M4-07).
+      TICKETS_DATABASE_URL: ${TICKETS_DATABASE_URL:-postgresql+psycopg://tickets_reader:tickets_reader@db:5432/ticketing}
     depends_on:
       db:
         condition: service_healthy
@@ -125,6 +142,15 @@ services:
         required: false
     environment:
       API_BASE_URL: http://api:8000
+      # The UI never talks to the database (it calls the API).
+      DATABASE_URL: ""
+      MIGRATION_DATABASE_URL: ""
+      TEST_DATABASE_URL: ""
+      POSTGRES_USER: ""
+      POSTGRES_PASSWORD: ""
+      APP_DB_PASSWORD: ""
+      TICKETS_DATABASE_URL: ""
+      TICKETS_DB_PASSWORD: ""
     volumes:
       # Brings in .streamlit/secrets.toml, which never goes into the image. Needed only for
       # AUTH_MODE=oidc; see ui/.streamlit/secrets.toml.example. Restart ui after editing it.

@@ -2,6 +2,7 @@
 
 import ast
 import logging
+import re
 from pathlib import Path
 
 import pytest
@@ -38,6 +39,7 @@ POOLS = _pools("engineering", "finance")
 def _chunk(n: int, text: str = "Q4 vendor payments are on hold.", **fields) -> RetrievedChunk:
     values = {
         "chunk_id": f"c{n}",
+        "document_id": f"d{n}",
         "text": text,
         "document_title": f"Doc {n}",
         "department": "finance",
@@ -353,12 +355,22 @@ def test_malformed_plans_become_bad_output_without_their_text(raw):
     assert "slack" not in str(error.value) and "not json" not in str(error.value)
 
 
+def test_names_in_a_plan_are_read_without_case_or_spaces():
+    plan = parse_plan(
+        {"sub_queries": [{"query": "q", "department": " FINANCE ", "source_type": "Docs"}]}
+    )
+    assert (plan.sub_queries[0].department, plan.sub_queries[0].source_type) == (
+        "finance",
+        SourceType.DOCS,
+    )
+
+
 @pytest.mark.parametrize(
     "raw",
     [
         {"sub_queries": []},
         {"sub_queries": [{"query": "  "}]},
-        {"sub_queries": [{"query": "q", "department": "Finance"}]},
+        {"sub_queries": [{"query": "q", "department": "fin_ance"}]},
         {"sub_queries": [{"query": "q", "department": "finance team"}]},
     ],
 )
@@ -454,7 +466,31 @@ PROVIDER_PACKAGES = {
     "smolagents",
     "aisuite",
     "agents",  # the OpenAI Agents SDK's import name
+    "claude_agent_sdk",  # Claude Code as a library (card M3-02 runs the CLI instead)
+    "claude_code_sdk",
+    # The Claude Code adapter itself: `run_headless` or the class, used outside the llm module,
+    # would skip the prompt fencing and the reply parsers (card M3-02).
+    "app.modules.llm.claude_code",
 }
+# Model CLIs run as a command. A string whose first word is one of these names (any folder, with
+# or without .exe / .cmd / .bat), or that names their npm package, is how a subprocess call would
+# start one, outside the llm module and the settings class.
+PROVIDER_COMMANDS = {"claude", "codex"}
+PROVIDER_CLI_PACKAGES = ("@anthropic-ai/claude-code", "@openai/codex")
+
+
+def _starts_a_model_cli(text: str) -> bool:
+    if any(package in text for package in PROVIDER_CLI_PACKAGES):
+        return True
+    words = text.strip().split()
+    if not words:
+        return False
+    name = re.split(r"[\\/]", words[0])[-1].lower()
+    for suffix in (".exe", ".cmd", ".bat"):
+        name = name.removesuffix(suffix)
+    return name in PROVIDER_COMMANDS
+
+
 PROVIDER_PREFIXES = ("langchain",)  # langchain, langchain_core, langchain_openai, ...
 PROVIDER_HOSTS = (
     "api.openai.com",
@@ -490,7 +526,15 @@ _DYNAMIC_IMPORTS = {
 # Connection settings a real provider adapter (card M3-02) will read. Only app/modules/llm and
 # the settings class may use them: with a base URL and key, any module could call the model with
 # plain HTTP, which no import or hostname check can see.
-LLM_CONNECTION_SETTINGS = {"llm_api_key", "llm_base_url", "llm_endpoint", "llm_model"}
+LLM_CONNECTION_SETTINGS = {
+    "llm_api_key",
+    "llm_base_url",
+    "llm_endpoint",
+    "llm_model",
+    # Claude Code's command and plan token (card M3-02): either one lets code run the model.
+    "claude_code_command",
+    "claude_code_oauth_token",
+}
 
 
 def _is_provider(module: str) -> bool:
@@ -641,6 +685,8 @@ def provider_imports(source: str, settings_file: bool = False) -> list[str]:
         elif isinstance(node, ast.Constant) and isinstance(node.value, str | bytes):
             text = node.value if isinstance(node.value, str) else node.value.decode("latin-1")
             found += [f"provider host {h}" for h in PROVIDER_HOSTS if h in text]
+            if _starts_a_model_cli(text) and not settings_file:
+                found.append(f"model command {text.strip()[:60]}")
             found += [
                 f"LLM connection setting {n.upper()}"
                 for n in LLM_CONNECTION_SETTINGS
@@ -679,6 +725,11 @@ def provider_imports(source: str, settings_file: bool = False) -> list[str]:
         "import runpy\nrunpy.run_module('openai')",
         "__import__('google', fromlist=['genai'])",
         "code = 'import ' + name\nexec(code)",
+        "import builtins\nbuiltins.exec(code)",
+        "import builtins as b\nb.exec(code)",
+        "import builtins as b\nb.exec('import openai')",
+        "import builtins\nbuiltins.compile(code, 'x', 'exec')",
+        "compile(code, 'x', 'exec')",
         "URL = 'https://openrouter.ai/api/v1'",
         "URL = 'http://localhost:11434/api/chat'",
         "URL = b'https://api.openai.com/v1'",
@@ -694,6 +745,20 @@ def provider_imports(source: str, settings_file: bool = False) -> list[str]:
         "from agents import Agent",
         "httpx.post(settings.llm_base_url, json=body)",
         "key = os.environ['LLM_API_KEY']",
+        "from claude_agent_sdk import query",
+        "import claude_code_sdk",
+        "from app.modules.llm.claude_code import run_headless",
+        "from app.modules.llm import claude_code",
+        "import app.modules.llm.claude_code",
+        "import subprocess\nsubprocess.run(['claude', '-p', question])",
+        "import subprocess\nsubprocess.run(['codex', 'exec', question])",
+        # The usual other ways of starting it (#31 review): a shell line, a full path, Windows
+        # names, npx.
+        "import subprocess\nsubprocess.run('claude -p ' + question, shell=True)",
+        "CMD = '/usr/local/bin/claude'",
+        "CMD = 'claude.exe'",
+        "CMD = 'C:\\\\tools\\\\claude.cmd'",
+        "import subprocess\nsubprocess.run(['npx', '@anthropic-ai/claude-code', '-p', q])",
     ],
 )
 def test_the_boundary_check_catches(source):
@@ -710,12 +775,16 @@ def test_the_boundary_check_catches(source):
         "import logging\nlogging.getLogger('transformers')",
         "import importlib\nimportlib.import_module('app.modules.chat')",
         "import importlib\nimportlib.import_module(f'app.modules.{name}.models')",
+        "import re\nPATTERN = re.compile(r'(?:' + OTHER.pattern + ')')",
         "import re\nPATTERN = re.compile(rf'(?:{OTHER})')",
         "query = stmt.compile(engine)",
         "spec = finder.find_spec(name)",
         "import mylib\nmylib.find_spec(name)",  # a loader name on a module that loads nothing
         "result = session.exec(statement)",
         "value = obj.eval(expr)",
+        "TITLE = 'Ask Claude about your company'",  # the name in text is fine; only a command
+        "NOTE = 'claudette is a name'",
+        "from app.modules.llm.claude_code_notes import X",  # a different module
     ],
 )
 def test_the_boundary_check_allows(source):
