@@ -10,7 +10,8 @@ from streamlit.testing.v1 import AppTest
 
 from core import api_client
 from core.api_client import ApiError
-from views.policies import describe_grant, grant_status
+from views import policies
+from views.policies import describe_grant, earliest_day, grant_status, latest_day
 
 FIN_OWNER = {
     "user_id": "u-fin-owner",
@@ -25,6 +26,10 @@ ADMIN = {**FIN_OWNER, "user_id": "u-admin", "department": "engineering", "role":
 SOON = (datetime.now(UTC) + timedelta(days=10)).isoformat()
 PAST = (datetime.now(UTC) - timedelta(days=1)).isoformat()
 CREATED = "2026-11-20T09:00:00+00:00"
+# A day the form always accepts, whenever the tests run (#34 review: not a fixed date).
+DAY = datetime.now(UTC).date() + timedelta(days=16)
+DAY_WORDS = f"{DAY.day} {DAY:%B %Y}"
+DAY_END = datetime.combine(DAY, datetime.max.time().replace(microsecond=0), tzinfo=UTC)
 
 
 def grant(id: str, **fields) -> dict:
@@ -85,6 +90,7 @@ def texts(at: AppTest) -> str:
     parts = [m.value for m in at.markdown] + [i.value for i in at.info]
     parts += [c.value for c in at.caption] + [w.value for w in at.warning]
     parts += [s.value for s in at.success] + [e.value for e in at.error]
+    parts += [t.value for t in at.text]
     return " ".join(parts)
 
 
@@ -159,11 +165,11 @@ def test_the_form_states_what_becomes_readable_before_sending(monkeypatch):
     at = run(monkeypatch, api)
     at.selectbox(key="grant_role").set_value("manager")
     at.selectbox(key="grant_source").set_value("tickets")
-    at.date_input(key="grant_until").set_value(date(2026, 12, 16))
+    at.date_input(key="grant_until").set_value(DAY)
     at.run()
     assert at.info[0].value == (
         "Managers and above in any department can read Finance tickets labelled internal"
-        " or below, until 16 December 2026."
+        f" or below, until {DAY_WORDS}."
     )
     assert api.posts() == []  # nothing sent yet
 
@@ -174,7 +180,7 @@ def test_creating_a_department_grant_sends_what_the_form_says(monkeypatch):
     at.text_input(key="grant_department").set_value("Engineering ")
     at.selectbox(key="grant_role").set_value("member")
     at.selectbox(key="grant_source").set_value("docs")
-    at.date_input(key="grant_until").set_value(date(2026, 12, 16))
+    at.date_input(key="grant_until").set_value(DAY)
     at.button(key="grant_create").click().run()
 
     [(path, body)] = api.posts()
@@ -184,7 +190,7 @@ def test_creating_a_department_grant_sends_what_the_form_says(monkeypatch):
         "grantee_min_role": "member",
         "source_type": "docs",
         "max_sensitivity": "internal",
-        "expires_at": "2026-12-16T23:59:59+00:00",
+        "expires_at": DAY_END.isoformat(),
     }
     assert "Grant created" in texts(at)
 
@@ -276,3 +282,94 @@ def test_an_admin_can_revoke(monkeypatch):
     at.button(key="revoke_a").click().run()
     at.button(key="revoke_yes_a").click().run()
     assert api.posts() == [("/grants/a/revoke", None)]
+
+
+# Review of #34: dates in UTC, reasons for a refusal, a form that can't describe the wrong grant
+
+
+@pytest.mark.parametrize(
+    ("now", "earliest"),
+    [
+        # More than 5 minutes left in the UTC day: today (UTC) still works.
+        (datetime(2026, 12, 1, 23, 54, tzinfo=UTC), date(2026, 12, 1)),
+        # Under 5 minutes left: the API would refuse today's end, so tomorrow.
+        (datetime(2026, 12, 1, 23, 56, tzinfo=UTC), date(2026, 12, 2)),
+        # 17:30 in Los Angeles is 01:30 UTC the next day: the UTC date counts.
+        (datetime(2026, 12, 2, 1, 30, tzinfo=UTC), date(2026, 12, 2)),
+    ],
+)
+def test_the_earliest_day_is_the_first_whose_end_the_api_accepts(now, earliest):
+    assert earliest_day(now) == earliest
+
+
+def test_the_latest_day_ends_within_the_apis_ten_years():
+    now = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
+    last = latest_day(now)
+    end = datetime.combine(last, datetime.max.time().replace(microsecond=0), tzinfo=UTC)
+    assert end <= now + timedelta(days=3650) < end + timedelta(days=1)
+
+
+def test_the_date_picker_offers_only_days_the_api_accepts(monkeypatch):
+    now = datetime(2026, 12, 1, 23, 56, tzinfo=UTC)
+    monkeypatch.setattr(policies, "_now", lambda: now)
+    at = run(monkeypatch, FakeApi([]))
+    picker = at.date_input(key="grant_until")
+    assert picker.min == date(2026, 12, 2)
+    assert picker.max == latest_day(now)
+    assert picker.value == date(2026, 12, 2) + timedelta(days=30)
+
+
+def test_a_refused_grant_says_which_field_and_why(monkeypatch):
+    reasons = [
+        {"loc": ["body", "expires_at"], "msg": "Value error, too far away", "type": "x"},
+        {
+            "loc": ["body", "grantee_user_id"],
+            "msg": "String should have at most 255 characters",
+            "type": "x",
+        },  # fmt: skip
+    ]
+    error = ApiError(422, "The request is not valid.", errors=reasons)
+    at = run(monkeypatch, FakeApi([], error=error))
+    at.button(key="grant_create").click().run()
+    shown = texts(at)
+    assert "Until: too far away" in shown
+    assert "User ID: String should have at most 255 characters" in shown
+
+
+@pytest.mark.parametrize("department", ["", "finance team", "Finance/x", "x" * 51])
+def test_a_department_that_cant_be_one_is_caught_before_sending(monkeypatch, department):
+    api = FakeApi([])
+    at = run(monkeypatch, api)
+    at.text_input(key="grant_department").set_value(department).run()
+    assert "Enter a department ID" in at.info[0].value  # no sentence about a grant that can't be
+    at.button(key="grant_create").click().run()
+    assert api.posts() == []
+    assert "Enter a department ID" in texts(at)
+
+
+def test_one_person_without_an_id_previews_no_grant_at_all(monkeypatch):
+    # Before an ID is typed, the preview must not describe the broadest grant there is.
+    at = run(monkeypatch, FakeApi([]))
+    at.radio(key="grant_kind").set_value("One person").run()
+    assert at.info[0].value == "Enter the user ID of the person to grant access to."
+    assert "any department" not in texts(at)
+
+
+def test_a_user_id_too_long_for_the_api_is_caught_before_sending(monkeypatch):
+    api = FakeApi([])
+    at = run(monkeypatch, api)
+    at.radio(key="grant_kind").set_value("One person").run()
+    at.text_input(key="grant_user").set_value("u" * 256)
+    at.button(key="grant_create").click().run()
+    assert api.posts() == []
+    assert "at most 255 characters" in texts(at)
+
+
+def test_a_refused_revoke_shows_the_apis_reason(monkeypatch):
+    reason = "You can only revoke grants your own department owns."
+    api = FakeApi([grant("a")], error=ApiError(403, reason, code="forbidden"))
+    at = run(monkeypatch, api)
+    at.button(key="revoke_a").click().run()
+    at.button(key="revoke_yes_a").click().run()
+    assert reason in texts(at)
+    assert "permission to view" not in texts(at)
