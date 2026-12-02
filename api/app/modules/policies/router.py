@@ -47,6 +47,7 @@ def revoke_grant(grant_id: UUID, user: CurrentUser, db: DbSession) -> Grant:
 def create_access_request(
     body: AccessRequestCreate, user: CurrentUser, db: DbSession, background: BackgroundTasks
 ) -> AccessRequest:
+    _expire_first(db, requester_id=user.user_id)
     request = access_requests.create_request(db, user, body)
     db.commit()
     # Only once it's saved, and sent after the response: best effort, never blocks (M4-06).
@@ -73,6 +74,7 @@ def owner_inbox(user: CurrentUser, db: DbSession) -> list[AccessRequest]:
 def approve_request(
     request_id: str, body: AccessRequestDecision, user: CurrentUser, db: DbSession
 ) -> AccessRequest:
+    _expire_first(db, request_id=request_id)
     request = access_requests.approve(db, user, request_id, body)
     db.commit()
     return request
@@ -82,6 +84,14 @@ def approve_request(
 def deny_request(
     request_id: str, body: AccessRequestDecision, user: CurrentUser, db: DbSession
 ) -> AccessRequest:
+    _expire_first(db, request_id=request_id)
     request = access_requests.deny(db, user, request_id, body)
     db.commit()
     return request
+
+
+def _expire_first(db: DbSession, **which: str) -> None:
+    """Expire the stale requests a call is about, and commit that on its own, so a refusal
+    that follows (409 "already expired", 403) can't roll the expiry back."""
+    access_requests.expire_stale(db, **which)
+    db.commit()

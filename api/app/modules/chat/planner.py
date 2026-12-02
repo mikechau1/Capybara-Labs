@@ -34,8 +34,9 @@ department; see the open decision on what counts as denied in `app/modules/llm/b
 fallback names none, so nothing specific can be denied; parse_plan tolerates loose spellings
 so that is rare. A malformed key in `pool_descriptions` is a caller bug and raises ValueError.
 
-For M4-08: metric parameters arrive as text; convert and check them, and compute the metric
-only over pools in the user's scope (a count over pools they can't read leaks).
+Metrics (card M4-08): the pipeline passes `retrieval.metrics.descriptions()` as `metrics`.
+This step only checks the name and the size of the text parameters; `retrieval.metrics`
+converts and checks their values, and counts only over the user's scope.
 
 Pool names come from every registered source, so a pool that exists only for restricted
 sources is still named to every user's planner (and so can be learned). Team decision for M3-05:

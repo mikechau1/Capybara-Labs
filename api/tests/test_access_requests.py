@@ -15,7 +15,8 @@ from sqlalchemy.orm import Session
 
 from app.modules.audit import models as audit_models
 from app.modules.auth.dev_users import DEV_USERS
-from app.modules.policies import models
+from app.modules.policies import access_requests, models
+from app.modules.policies.schemas import AccessRequestCreate
 from app.modules.policies.service import scope_for
 from app.shared.types import Role, Sensitivity, SourceType
 from tests import factories as make
@@ -166,6 +167,71 @@ def test_an_unanswered_request_expires_after_fourteen_days(api, db):
     ask(api)  # an expired request doesn't block a new one
     expired = decide(api, first["id"], "approve")
     assert expired.status_code == 409 and expired.json()["code"] == "request_decided"
+
+
+def test_a_reader_never_expires_other_peoples_requests(api, db):
+    # Loading your own list expires only your own requests (#33 review): an unrelated reader
+    # neither changes someone else's rows nor writes events for them.
+    stale = ask(api)  # eng.member asks Finance
+    age(db, stale["id"], created=14.1)
+
+    assert api.get(f"{REQUESTS}/mine", headers=as_user("fin.member")).json() == []
+    db.expire_all()
+    assert db.get(models.AccessRequest, stale["id"]).status == "pending"
+    assert events(db, "access_request_expired") == []
+
+    # The requester's own list, or the owner's inbox, does expire it.
+    assert api.get(f"{REQUESTS}/inbox", headers=as_user("fin.owner")).json() == []
+    db.expire_all()
+    assert db.get(models.AccessRequest, stale["id"]).status == "expired"
+    assert len(events(db, "access_request_expired")) == 1
+
+
+def test_an_owners_inbox_expires_only_their_own_departments_requests(api, db):
+    stale = ask(api, "fin.member", department="engineering")  # Finance asks Engineering
+    age(db, stale["id"], created=14.1)
+
+    assert api.get(f"{REQUESTS}/inbox", headers=as_user("fin.owner")).json() == []
+    db.expire_all()
+    assert db.get(models.AccessRequest, stale["id"]).status == "pending"
+
+    assert api.get(f"{REQUESTS}/inbox", headers=as_user("eng.owner")).json() == []
+    db.expire_all()
+    assert db.get(models.AccessRequest, stale["id"]).status == "expired"
+
+
+@pytest.mark.parametrize("action", ["approve", "deny"])
+def test_an_expiry_found_by_a_refused_decision_is_kept(api, db, action):
+    # The decision is refused (409, already expired), and the request ends with a rollback. The
+    # expiry it found was committed first, so the table agrees with the 409 (#33 review).
+    stale = ask(api)
+    age(db, stale["id"], created=14.1)
+
+    refused = decide(api, stale["id"], action)
+    assert refused.status_code == 409 and refused.json()["code"] == "request_decided"
+    db.rollback()  # what the API's own session does when a request ends without a commit
+    assert db.get(models.AccessRequest, stale["id"]).status == "expired"
+    assert len(events(db, "access_request_expired")) == 1
+
+
+def test_an_owners_own_request_is_not_in_their_inbox(api):
+    # They can't decide it ("You can't decide your own request"), so it isn't offered to them.
+    ask(api, "fin.owner", source_type="tickets")
+    other = ask(api)
+    inbox = api.get(f"{REQUESTS}/inbox", headers=as_user("fin.owner")).json()
+    assert [r["id"] for r in inbox] == [other["id"]]
+
+
+def test_a_failure_that_isnt_the_open_request_rule_is_not_reported_as_one(api, db, monkeypatch):
+    # A department removed between the check and the insert fails the foreign key. That must not
+    # come back as "You already have an open request for this" (#33 review).
+    monkeypatch.setattr(
+        access_requests, "department_ids", lambda db: ["engineering", "finance", "legal"]
+    )
+    body = AccessRequestCreate(**(ASK | {"department": "legal"}))
+    with pytest.raises(IntegrityError) as error:
+        access_requests.create_request(db, DEV_USERS["eng.member"], body)
+    assert "fk_access_requests_department" in str(error.value)
 
 
 def test_a_request_just_under_fourteen_days_is_still_open(api, db):
