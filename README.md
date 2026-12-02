@@ -2,9 +2,11 @@
 
 CMPE 272 project: a chatbot that answers questions from company data across departments, while each department controls who can read its data.
 
+- Project abstract: [docs/project-abstract.md](docs/project-abstract.md)
 - Design: [docs/architecture.md](docs/architecture.md)
 - Demo script: [docs/demo.md](docs/demo.md)
 - How we work: [CONTRIBUTING.md](CONTRIBUTING.md)
+- Course rubric: [docs/course-rubric.md](docs/course-rubric.md)
 - Tasks: [project board](https://github.com/users/mikechau1/projects/2)
 
 ## Run it
