@@ -67,6 +67,7 @@ def send_json(url: str, payload: dict) -> int:
         with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:
             return response.status
     except urllib.error.HTTPError as exc:  # an answer, just not a success
+        exc.close()  # it holds the response and its connection
         return exc.code
 
 
@@ -83,7 +84,9 @@ class DiscordWebhookNotifier:
         return cls({department: url} if url else {})
 
     def notify_department_owners(self, department: str, notice: AccessRequestNotice) -> None:
-        url = self.webhook_urls.get(department)
+        # Checked and sent in the same form: a stray space or newline would pass the check
+        # (which strips) and then fail every send.
+        url = (self.webhook_urls.get(department) or "").strip()
         if not url:
             log.info("no owner webhook for this department", extra={"department": department})
             return
@@ -171,7 +174,7 @@ def main(argv: list[str] | None = None) -> int:
             db.commit()
             print(f"{department.id}: webhook removed; its owners won't be notified.")
             return 0
-        url = department.owner_webhook_url
+        url = (department.owner_webhook_url or "").strip()
         if not url:
             print(f"{department.id} has no webhook. Set one with: set --department {department.id}")
             return 1
