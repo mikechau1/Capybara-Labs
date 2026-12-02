@@ -1,5 +1,8 @@
 """llm: the only module that talks to a language model. Cards M3-01 (interface, stub), M3-02.
 
+Providers: "stub" (`stub.py`) and "claude_code" (`claude_code.py`, Claude through headless
+Claude Code), chosen with LLM_PROVIDER.
+
 No other module imports a provider SDK (tests/test_llm.py checks). The model gets no tools.
 
     from app.modules.llm import get_llm
@@ -134,8 +137,16 @@ class RetryingLLM:
                 attempt += 1
 
 
+def _claude_code(settings: Settings) -> LLM:
+    # Imported here: the stub, and every test that uses it, never needs the CLI adapter.
+    from app.modules.llm.claude_code import ClaudeCodeLLM
+
+    return ClaudeCodeLLM(settings)
+
+
 _PROVIDERS: dict[str, Callable[[Settings], LLM]] = {
     "stub": lambda settings: StubLLM(),
+    "claude_code": _claude_code,
 }
 
 
