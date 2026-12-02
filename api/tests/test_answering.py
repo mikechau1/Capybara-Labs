@@ -1176,8 +1176,17 @@ def test_the_rules():
         "Cite only numbers that appear in the sources, and never inside code.",
         "5. Write plain text. No links, URLs, images, HTML or markdown formatting.",
         '{"text": "<your answer, with [n] citations>", "cited": [<the source numbers you cited>]}',
+        # Found by the M5-01 baseline: a manager asking about a document marked "Restricted:
+        # managers and owners only" was refused, because the model couldn't tell the asker may
+        # read it. The scope check happens before the model sees anything.
+        "7. Every source was checked against this employee's access before it reached you: "
+        "they may read all of them.",
     ]:
         assert rule in rules
+    # Nothing tells the model to ignore a label quoted inside a source: access is checked per
+    # item, so its caution is the last line against repeating restricted text quoted in a
+    # public item (#50 review).
+    assert "hold back" not in rules and "describes the document" not in rules
 
 
 def test_history_is_plain_text_without_old_citations():
