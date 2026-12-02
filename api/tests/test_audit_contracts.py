@@ -504,6 +504,7 @@ def test_printed_upgrade_sql_runs_on_an_empty_database(scratch_engine):  # noqa:
     with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
         raw = conn.connection.driver_connection  # no placeholder parsing, as with psql
         raw.execute(sql)
+        # The newest migration, whichever it is: later cards add their own after 0004.
         head = ScriptDirectory.from_config(config).get_current_head()
         assert conn.scalar(text("SELECT version_num FROM alembic_version")) == head
         conn.execute(
