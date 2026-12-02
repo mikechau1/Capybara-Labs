@@ -6,9 +6,11 @@ test that runs the real CLI is skipped unless LLM_LIVE_TEST=1 (it needs a creden
 environment, see docs/llm-provider.md).
 """
 
+import errno
 import json
 import logging
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -126,11 +128,27 @@ class FakeCli:
         return [json.loads(line) for line in log.read_text().splitlines()]
 
 
+# Per-step settings a developer may have exported: tests expect LLM_MODEL's default for both.
+STEP_SETTINGS = (
+    "LLM_MODEL",
+    "LLM_PLAN_MODEL",
+    "LLM_ANSWER_MODEL",
+    "LLM_PLAN_EFFORT",
+    "LLM_ANSWER_EFFORT",
+)
+
+
 @pytest.fixture(autouse=True)
 def _no_credential_from_the_shell(monkeypatch):
     """`Settings()` reads the environment, so a token or key exported in the developer's shell
     would switch every test to isolated mode. Tests that want a credential pass it in."""
-    for name in ("CLAUDE_CODE_OAUTH_TOKEN", "LLM_API_KEY", "ANTHROPIC_API_KEY", *PASSED_THROUGH):
+    for name in (
+        "CLAUDE_CODE_OAUTH_TOKEN",
+        "LLM_API_KEY",
+        "ANTHROPIC_API_KEY",
+        *PASSED_THROUGH,
+        *STEP_SETTINGS,
+    ):
         monkeypatch.delenv(name, raising=False)
 
 
@@ -678,3 +696,117 @@ def test_waiting_for_a_turn_counts_against_the_timeout(cli):
 def _hold_the_login_lock(seconds: float) -> None:
     with claude_code._LOGIN_LOCK:
         time.sleep(seconds)
+
+
+# Follow-ups from the review of #31
+
+
+def test_each_step_can_have_its_own_model_and_effort(cli):
+    llm = ClaudeCodeLLM(
+        settings(
+            cli,
+            llm_plan_model="haiku",
+            llm_plan_effort="low",
+            llm_answer_model="sonnet",
+            llm_answer_effort="medium",
+        )
+    )
+    llm.plan("q", POOLS, {})
+    cli.reply(envelope(ANSWER))
+    llm.answer("q", [CHUNK], [])
+    plan_call, answer_call = cli.calls
+    assert (flag(plan_call["argv"], "--model"), flag(plan_call["argv"], "--effort")) == (
+        "haiku",
+        "low",
+    )
+    assert (flag(answer_call["argv"], "--model"), flag(answer_call["argv"], "--effort")) == (
+        "sonnet",
+        "medium",
+    )
+
+
+def test_without_step_settings_both_steps_use_llm_model_and_the_cli_s_own_effort(cli):
+    llm = ClaudeCodeLLM(settings(cli, llm_model="claude-sonnet-5-5", llm_plan_model="  "))
+    llm.plan("q", POOLS, {})
+    cli.reply(envelope(ANSWER))
+    llm.answer("q", [CHUNK], [])
+    for call in cli.calls:
+        assert flag(call["argv"], "--model") == "claude-sonnet-5-5"
+        assert "--effort" not in call["argv"]
+
+
+@pytest.mark.parametrize("field", ["llm_plan_effort", "llm_answer_effort"])
+def test_an_effort_the_cli_does_not_know_is_refused_at_startup(cli, field):
+    with pytest.raises(ValueError):
+        settings(cli, **{field: "extreme"})
+
+
+def test_each_call_logs_its_steps_model_and_effort(cli, caplog):
+    caplog.set_level(logging.INFO, logger="app.modules.llm")
+    llm = ClaudeCodeLLM(settings(cli, llm_plan_model="haiku", llm_plan_effort="low"))
+    llm.plan("q", POOLS, {})
+    cli.reply(envelope(ANSWER))
+    llm.answer("q", [CHUNK], [])
+    plan = next(r for r in caplog.records if r.getMessage() == "LLM plan")
+    answer = next(r for r in caplog.records if r.getMessage() == "LLM answer")
+    assert (plan.model, plan.effort) == ("haiku", "low")
+    assert (answer.model, answer.effort) == ("claude-opus-5-5", None)
+
+
+@pytest.mark.parametrize("sleep", [0, 2])
+def test_a_working_folder_that_cannot_be_deleted_does_not_fail_the_call(cli, monkeypatch, sleep):
+    # A helper the CLI left running can still be writing in the folder (or, on Windows, hold
+    # it open), so deleting it fails. That OSError used to escape as a 500, past the retry and
+    # the planner's fallback, and to hide a timeout's LLMUnavailable (#31 review).
+    real_rmdir = os.rmdir
+    kept: list[str] = []
+
+    def busy(path, *args, **kwargs):
+        if "capybara-llm-" in os.fspath(path):
+            kept.append(os.fspath(path))
+            raise OSError(errno.ENOTEMPTY, "Directory not empty", os.fspath(path))
+        return real_rmdir(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "rmdir", busy)
+    cli.reply(envelope(PLAN), sleep=sleep)
+    llm = ClaudeCodeLLM(settings(cli, llm_timeout_seconds=1))
+    try:
+        if sleep:
+            with pytest.raises(LLMUnavailable):  # the timeout, not the OSError
+                llm.plan("q", POOLS, {})
+        else:
+            assert llm.plan("q", POOLS, {}).sub_queries
+        assert kept  # the folder really couldn't be deleted
+    finally:
+        monkeypatch.undo()
+        for folder in kept:
+            shutil.rmtree(folder, ignore_errors=True)
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        "Not logged in · Please run /login",
+        "Invalid API key · Please run /login",
+        "OAuth token has expired. Please obtain a new token or refresh your existing token.",
+        "Authentication failed",
+        "Unauthorized",
+    ],
+)
+def test_an_error_about_the_login_is_refused_whatever_its_wording(cli, result):
+    cli.reply(envelope(result=result, is_error=True, api_error_status=None), exit=1)
+    with pytest.raises(LLMError) as error:
+        _retrying(cli).plan("q", POOLS, {})
+    assert not isinstance(error.value, LLMUnavailable | LLMBadOutput)
+    assert len(cli.calls) == 1
+
+
+@pytest.mark.parametrize(
+    "result",
+    ["Prompt is too long: 210000 tokens > 200000 maximum", "Connection error.", "Overloaded"],
+)
+def test_other_errors_without_a_status_are_still_retried(cli, result):
+    cli.reply(envelope(result=result, is_error=True, api_error_status=None), exit=1)
+    with pytest.raises(LLMUnavailable):
+        _retrying(cli).plan("q", POOLS, {})
+    assert len(cli.calls) == 2

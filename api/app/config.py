@@ -25,6 +25,13 @@ class Settings(BaseSettings):
     # headless Claude Code (card M3-02, docs/llm-provider.md).
     llm_provider: Literal["stub", "claude_code"] = "stub"
     llm_model: str = "claude-opus-5-5"  # the model claude_code asks for
+    # Optional, per step: planning is a small routing task, answering has to cite well, so a
+    # cheaper or faster model can do one of them. Empty means llm_model. The effort (how much
+    # the model thinks) is the CLI's own default when empty.
+    llm_plan_model: str = ""
+    llm_answer_model: str = ""
+    llm_plan_effort: Literal["", "low", "medium", "high", "xhigh", "max"] = ""
+    llm_answer_effort: Literal["", "low", "medium", "high", "xhigh", "max"] = ""
     claude_code_command: str = "claude"  # the Claude Code CLI, a name on PATH or a full path
     # Optional: without either, claude_code uses the machine's own Claude Code login. Set one
     # where there is no login (Docker, CI). The token (from `claude setup-token`) uses a Claude
