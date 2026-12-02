@@ -366,3 +366,41 @@ def test_closing_old_conversations_holds_no_lock_while_the_model_works(racer):
     finally:
         asking.rollback()
         asking.close()
+
+
+# A conversation closed while its answer was being made (#35 review)
+
+
+def test_a_conversation_closed_while_answering_gets_no_new_turn(company):
+    first = ask(company, "eng.member")
+    closed_id = first.conversation_id
+
+    class ClosingStub(StubLLM):
+        """Another tab's list closes the conversation while this question is answered."""
+
+        def answer(self, *args, **kwargs):
+            company.execute(
+                update(models.Conversation)
+                .where(models.Conversation.id == closed_id)
+                .values(closed_at=datetime.now(UTC))
+            )
+            return super().answer(*args, **kwargs)
+
+    second = ask(company, "eng.member", conversation_id=closed_id, stub=ClosingStub())
+
+    assert second.conversation_id != closed_id  # the page clears the old answers on this
+    company.expire_all()
+    old = company.get(models.Conversation, closed_id)
+    assert old.message_count == 2  # nothing was added to the closed one
+    new = company.get(models.Conversation, second.conversation_id)
+    assert new.message_count == 2 and new.closed_at is None
+    # Started under the question's own scope, so the next list closes it too if that changed.
+    assert new.scope_fingerprint == old.scope_fingerprint
+    stored = company.execute(
+        select(models.Message.position, models.Message.role)
+        .where(models.Message.conversation_id == new.id)
+        .order_by(models.Message.position)
+    ).all()
+    assert [tuple(r) for r in stored] == [(0, "user"), (1, "assistant")]
+    events = company.scalars(select(AuditEvent).where(AuditEvent.type == "chat")).all()
+    assert events[-1].detail["conversation_id"] == second.conversation_id

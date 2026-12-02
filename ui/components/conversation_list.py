@@ -7,7 +7,9 @@ the user's access changed (card M3-06), and then answers 404; the chat says so a
 Any other error leaves the chat on screen as it was.
 
 Asking in a closed conversation gets an answer in a new one (the API starts it). Then the old
-answers leave the page (`answered_in`): they may come from access the user no longer has.
+answers leave the page (`answered_in`): they may come from access the user no longer has. The
+same happens without a question: when the conversation on screen is no longer in the list (the
+list call is what closes it), its answers leave the page (`_clear_if_closed`).
 """
 
 import streamlit as st
@@ -35,10 +37,25 @@ def render_conversation_list() -> str | None:
         except api_client.ApiError as err:
             st.caption("Not built yet." if err.not_built_yet else err.detail)
             conversations = []
+        else:
+            _clear_if_closed(conversations)
         for conv in conversations:
             if st.button(conv["title"], key=f"conv-{conv['id']}"):
                 _load(conv["id"])
     return st.session_state.get("conversation_id")
+
+
+def _clear_if_closed(conversations: list[dict]) -> None:
+    """The conversation on screen left the list: the API closed it because the user's access
+    changed (listing is what closes it). Its answers may come from that access, so they leave
+    the page now, not only when the next question is asked."""
+    current = st.session_state.get("conversation_id")
+    if current is None or current in {c.get("id") for c in conversations}:
+        return
+    st.session_state["conversation_id"] = None
+    st.session_state["chat_turns"] = []
+    st.session_state["conversation_notice"] = CLOSED
+    st.rerun()
 
 
 def _load(conversation_id: str) -> None:

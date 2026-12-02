@@ -206,8 +206,13 @@ def answer_question(
         denied=[DeniedPool(department=d, source_type=t) for d, t in denied],
         status=status,
     )
+    # Stored first: if the conversation was closed meanwhile, the turn went into a new one,
+    # and both the response and the audit event must name that one.
+    stored_in = add_turn(db, conversation, request.question, response)
+    if stored_in.id != conversation.id:
+        response = response.model_copy(update={"conversation_id": str(stored_in.id)})
+        detail["conversation_id"] = str(stored_in.id)
     _audit(db, principal, scope, event, cited, counted, detail | {"status": status})
-    add_turn(db, conversation, request.question, response)
     db.commit()
     return response
 

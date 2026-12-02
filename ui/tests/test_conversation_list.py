@@ -36,15 +36,22 @@ STORED = {
 
 
 class FakeApi:
-    def __init__(self, missing=False, error=None, replies=()):
+    """Lists the open conversations (c1, plus any `listed`), like the API: an answer in a new
+    conversation lists that one and no longer the one asked in, which the API closed."""
+
+    def __init__(self, missing=False, error=None, replies=(), listed=()):
         self.missing = missing
         self.error = error
         self.replies = list(replies)
         self.asked: list[dict] = []
+        self.listed = ["c1", *listed]
 
     def __call__(self, method, path, **kwargs):
         if path == "/conversations":
-            return [{k: STORED[k] for k in ("id", "title", "updated_at")}]
+            return [
+                {"id": c, "title": f"Conversation {c}", "updated_at": STORED["updated_at"]}
+                for c in self.listed
+            ]
         if path == "/conversations/c1":
             if self.error is not None:
                 raise self.error
@@ -53,7 +60,12 @@ class FakeApi:
             return STORED
         if (method, path) == ("POST", "/chat"):
             self.asked.append(kwargs["json"])
-            return self.replies.pop(0)
+            reply = self.replies.pop(0)
+            if reply["conversation_id"] not in self.listed:
+                if kwargs["json"].get("conversation_id") in self.listed:
+                    self.listed.remove(kwargs["json"]["conversation_id"])
+                self.listed.insert(0, reply["conversation_id"])
+            return reply
         raise ApiError(501, "Not implemented yet.")
 
 
@@ -142,7 +154,7 @@ def test_an_answer_in_the_same_conversation_keeps_the_earlier_ones(monkeypatch):
 )
 def test_failing_to_open_another_conversation_keeps_this_one(monkeypatch, error):
     # Only a 404 means "closed". A brief outage must not wipe the chat on screen (#35 review).
-    monkeypatch.setattr(api_client, "_request", FakeApi(error=error))
+    monkeypatch.setattr(api_client, "_request", FakeApi(error=error, listed=["c0"]))
     at = AppTest.from_function(_page, kwargs={"me": ME})
     at.session_state["conversation_id"] = "c0"
     at.session_state["chat_turns"] = [
@@ -154,3 +166,20 @@ def test_failing_to_open_another_conversation_keeps_this_one(monkeypatch, error)
     assert at.session_state["conversation_id"] == "c0"
     assert "Still here" in _shown(at)
     assert error.detail in " ".join(c.value for c in at.sidebar.caption)
+
+
+def test_a_conversation_that_leaves_the_list_takes_its_answers_off_the_page(monkeypatch):
+    # #35 review: a grant was revoked, and the sidebar's list call closed c1. Its answers may
+    # come from the revoked access, so they leave the page at once, not at the next question.
+    api = FakeApi()
+    monkeypatch.setattr(api_client, "_request", api)
+    at = AppTest.from_function(_page, kwargs={"me": ME}).run()
+    at.sidebar.button(key="conv-c1").click().run()
+    assert "Nightly at 02:00 UTC" in _shown(at)
+
+    api.listed.remove("c1")  # closed by the next list call
+    at.run()
+    assert not at.exception
+    assert at.session_state["conversation_id"] is None
+    assert "Nightly at 02:00 UTC" not in _shown(at)
+    assert CLOSED in " ".join(c.value for c in at.sidebar.caption)

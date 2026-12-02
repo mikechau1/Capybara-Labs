@@ -18,6 +18,8 @@ Rules:
   once, so its row locks aren't held through the model calls.
 - Two questions at once in one conversation (two tabs) both keep their turns: positions come
   from bumping `message_count` in the database, which makes the second wait for the first.
+- A question whose conversation was closed while it was being answered isn't added to it: its
+  turn starts a new conversation, whose id the response carries (`add_turn`).
 - Earlier turns are sent to the model only within the same conversation, at most
   MAX_HISTORY_MESSAGES of them, newest kept.
 - Nothing is cached: every question is planned, searched and answered again.
@@ -83,22 +85,41 @@ def earlier_turns(db: Session, conversation: models.Conversation) -> list[Turn]:
 
 def add_turn(
     db: Session, conversation: models.Conversation, question: str, response: ChatResponse
-) -> None:
-    """Stores the question and the answer shown, as the next two messages. Not committed.
+) -> models.Conversation:
+    """Stores the question and the answer shown, as the next two messages, and returns the
+    conversation they went into. Not committed.
 
     The positions come from bumping the count in the database, not from the count read when the
     conversation was opened: the UPDATE locks the row until the commit, so a second question in
     the same conversation waits here and then takes the next two positions. The caller commits
-    straight after."""
+    straight after.
+
+    If the conversation was closed while the answer was being made (the user's access changed,
+    and another request closed it), nothing is added to it: the turn starts a new conversation
+    instead, with the fingerprint the question was answered under, so the next list closes that
+    one too if the access really changed. The caller must use the returned conversation's id."""
     # Also bumps updated_at (the set_updated_at trigger), which orders the list.
     count = db.execute(
         update(models.Conversation)
-        .where(models.Conversation.id == conversation.id)
+        .where(
+            models.Conversation.id == conversation.id,
+            models.Conversation.closed_at.is_(None),
+        )
         .values(message_count=models.Conversation.message_count + 2)
         .returning(models.Conversation.message_count)
         .execution_options(synchronize_session=False)
-    ).scalar_one()
-    db.expire(conversation, ["message_count", "updated_at"])
+    ).scalar_one_or_none()
+    db.expire(conversation, ["message_count", "updated_at", "closed_at"])
+    if count is None:  # closed meanwhile
+        conversation = models.Conversation(
+            user_id=conversation.user_id,
+            title=_title(question),
+            scope_fingerprint=conversation.scope_fingerprint,
+            message_count=2,
+        )
+        db.add(conversation)
+        db.flush()
+        count = 2
     start = count - 2
     db.add_all(
         [
@@ -116,6 +137,7 @@ def add_turn(
         ]
     )
     db.flush()
+    return conversation
 
 
 def list_open(db: Session, principal: Principal, scope: Scope) -> list[ConversationSummary]:
