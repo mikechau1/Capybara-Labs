@@ -88,17 +88,20 @@ AUTH_MODE=dev streamlit run app.py
 
 ### Loading company data
 
-Ingestion reads every registered source and fills the search tables (card M2-04). With the stack running:
+With the stack running, register the demo company's sources (card M2-06), then ingest them (cards M2-04, M2-05, M4-09):
 
 ```bash
+docker compose run --rm api python -m app.modules.sources.seed
 docker compose run --rm api python -m app.modules.sources.cli --all
 ```
 
+- Ingestion reads every registered source and fills the search tables. The seed docs come from `seed/docs/`, which Compose mounts into the API container.
+- The demo's Discord sources replay a saved copy of the demo server (`seed/discord/`), so no bot token is needed. To connect a live server, see [docs/discord-setup.md](docs/discord-setup.md).
 - `--source finance-docs` runs one source; `--full` ignores the stored cursor and fetches everything again.
-- It prints one line per source and exits 1 if any failed. Running it again only picks up changes.
-- Sources are registered by the seed command (card M2-06) and the Sources page (card M4-10).
+- It prints one line per source and exits 1 if any failed. Running it again reads only files that changed.
+- Later sources are registered on the Sources page (card M4-10).
 
-Without Docker, run the same command from `api/` with your virtual environment active. Set `DATABASE_URL` to `postgresql+psycopg://capybara:capybara@localhost:5432/capybara`, and `EMBEDDER=fake` unless you installed the `embeddings` extra.
+Without Docker, run the same commands from `api/` with your virtual environment active. Set `DATABASE_URL` to `postgresql+psycopg://capybara:capybara@localhost:5432/capybara`, and `EMBEDDER=fake` unless you installed the `embeddings` extra.
 
 ### Checks
 
@@ -134,7 +137,8 @@ ruff check . && ruff format --check .
 | `modules/sources/router.py` | Sources list, Sync now | M4-10 |
 | `modules/retrieval/gateway.py` | The only reader of chunks | M2-07 |
 | `modules/llm/` | Model interface, stub, provider adapter | M3-01, M3-02 |
-| `modules/llm/prompts.py` | What the model is sent for an answer | M3-04 |
+| `modules/llm/prompts.py` | What the model is sent to plan and to answer | M3-03, M3-04 |
+| `modules/chat/planner.py` | Planner step: where to search, checked | M3-03 |
 | `modules/chat/answering.py` | Answer step: checks every citation | M3-04 |
 | `modules/chat/pipeline.py` | The fixed question pipeline | M3-03, M3-05 |
 | `modules/chat/router.py` | `/chat`, conversations | M3-05, M3-06 |
