@@ -24,7 +24,9 @@ chat/planner.py for that trade-off).
 Retrieval (step 4). Each sub-query is searched in the scope's pools that match its department
 and source type (or the whole scope when it names neither); the gateway intersects again, so a
 pool outside the scope can never be searched. The lists are merged by rank, one from each in
-turn, without repeats, up to MAX_CHUNKS.
+turn, without repeats, up to MAX_CHUNKS. The audit event's `pools_searched` holds a named
+sub-query's pools, but for one that named nothing only the pools its chunks came from
+(`_searched`), so an untargeted question reaches only the owners whose data it read.
 
 Ticket metrics (step 4, card M4-08). The planner is given the predefined metrics and may name
 one with text parameters; `metrics.compute` checks them and counts only the tickets the user's
@@ -41,9 +43,12 @@ can offer "Request access", M4-05); "nothing_found" otherwise.
 
 Audit (step 6). Every request that reached retrieval writes one "chat" event: the question,
 the pools searched, denied and used, the chunks retrieved and cited, and the grants the answer
-relied on. It is committed with the request; if writing it fails, the request fails. If the
-model fails after retrieval, the event is still written (status "failed") before the error is
-returned, because chunks were already sent to the model.
+relied on. It is committed with the request; if writing it fails, the request fails. If anything
+fails after retrieval, the event is still written (status "failed", and `error`: the error's
+type only; LLMOutOfTime means the model was never called, as no time was left) before the
+error is returned, because the chunks may have reached the model. Its departments
+are the asker's plus those of the pools searched and used, never one that was only denied; a
+sub-query that named no department records only where the chunks sent came from (`_searched`).
 
 Conversations (card M3-06, chat/conversations.py): the request's conversation is continued, or
 a new one started (also when the user's access changed since it began: then it is closed). Its
@@ -76,7 +81,7 @@ from app.modules.llm.base import LLM, LLMError, Plan, SubQuery, Turn
 from app.modules.policies.scope import Scope
 from app.modules.policies.service import scope_for
 from app.modules.retrieval import metrics
-from app.modules.retrieval.gateway import RetrievedChunk, search, searchable_pools
+from app.modules.retrieval.gateway import RetrievedChunk, search
 from app.modules.retrieval.metrics import MetricError, MetricResult
 from app.modules.sources.connectors.base import ConnectorError
 from app.modules.sources.models import Department, Source
@@ -132,14 +137,16 @@ def answer_question(
         if not scope.allows(department, source_type, Sensitivity.INTERNAL)
     )
     targets = [_targets(scope, q) for q in planned.plan.sub_queries]
-    searched = frozenset().union(*(searchable_pools(scope, t) for t in targets))
-    found = [
-        search(db, scope, q.query, target, k=MAX_CHUNKS)
+    runs = [
+        (q, target)
         for q, target in zip(planned.plan.sub_queries, targets, strict=True)
         if target is None or target
     ]
+    found = [search(db, scope, q.query, target, k=MAX_CHUNKS) for q, target in runs]
     metric_sources = counted.sources() if counted is not None else []
     chunks = metric_sources + _merge(found)[: max(0, MAX_CHUNKS - len(metric_sources))]
+    sent = [c for c in chunks if c not in metric_sources]  # the chunks the model is given
+    searched, searched_broadly = _searched(scope, runs, sent)
     if counted is not None:
         # The pools a count read are read whether or not the answer cites it.
         searched |= frozenset().union(*(c.pools for c in counted.counts))
@@ -154,13 +161,18 @@ def answer_question(
             if not scope.allows(d, t, s)
         ],
         "chunks_retrieved": [_ref(c) for c in chunks if c not in metric_sources],
-        "departments": sorted({principal.department} | {d for d, _ in denied}),
+        # The asker's own; `record` adds those of the pools searched and used. Never a
+        # department that was only denied: a planner's guess must not show the question to
+        # that department's owner (audit/models.py).
+        "departments": [principal.department],
     }
     detail = {
         "fell_back": planned.fell_back,
         "sub_queries": len(planned.plan.sub_queries),
         "conversation_id": str(conversation.id),
     }
+    if searched_broadly:
+        detail["pools_searched_broadly"] = searched_broadly
     if counted is not None:
         detail["metric"] = {
             "name": counted.metric,
@@ -178,9 +190,10 @@ def answer_question(
     else:
         try:
             checked = answer_from_chunks(llm, request.question, chunks, history, deadline=deadline)
-        except LLMError as exc:
-            # Chunks already went to the model: keep a record of it, then fail the request.
-            failed = detail | {"status": "failed"}
+        except Exception as exc:
+            # The chunks may have reached the model: keep a record, whatever failed, then fail
+            # the request. `error` tells a call that failed from one never made (no time left).
+            failed = detail | {"status": "failed", "error": _error(exc)}
             just_started = conversation.message_count == 0
             if just_started:  # deleted below, so the event can't point at it
                 del failed["conversation_id"]
@@ -189,7 +202,9 @@ def answer_question(
                 db.delete(conversation)
             db.commit()
             log.warning("chat answer failed", extra={"error": type(exc).__name__})
-            raise ChatFailed from None
+            if isinstance(exc, LLMError):
+                raise ChatFailed from None
+            raise
         status, text, sources, cited = (
             checked.status,
             checked.text,
@@ -253,6 +268,33 @@ def _count(
         )
         counted = replace(counted, counts=counted.counts[:MAX_METRIC_SOURCES])
     return counted
+
+
+def _searched(
+    scope: Scope, runs: list[tuple[SubQuery, list[Pool] | None]], sent: list[RetrievedChunk]
+) -> tuple[frozenset[Pool], int]:
+    """The pools the audit event records as searched, and how many pools broad sub-queries
+    searched. A sub-query that named a department records the pools it searched, whatever it
+    found: the question named that department. One that named none (nothing, or only a source
+    type) searched every department's pools; recording all of them would show the question to
+    every department's owner. So for those only the pools of the chunks sent to the model are
+    recorded, and `detail` says how many pools they searched, so the event still tells how wide
+    the search was."""
+    named: set[Pool] = set()
+    broad: set[Pool] = set()
+    for query, target in runs:
+        if query.department is not None and target is not None:
+            named |= set(target)
+        else:
+            broad |= set(target) if target is not None else set(scope.pools)
+    return frozenset(named | {chunk.pool for chunk in sent}), len(broad)
+
+
+def _error(exc: Exception) -> str:
+    """What ended the request, for the audit event: the error's type only, never its message,
+    which an adapter could one day fill with provider text and the table can't forget. The type
+    is enough: LLMOutOfTime means the model was never called (no time was left)."""
+    return type(exc).__name__
 
 
 def _registered_pools(db: Session) -> tuple[dict[str, str], list[tuple[str, SourceType]]]:

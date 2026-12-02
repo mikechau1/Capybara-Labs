@@ -3,7 +3,7 @@
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -21,7 +21,16 @@ class Settings(BaseSettings):
     migration_database_url: str = ""  # the owner, for Alembic only (required there)
     # Where people open the app; notifications link to its pages (card M4-06).
     ui_base_url: str = "http://localhost:8501"
-    llm_provider: Literal["stub"] = "stub"  # card M3-02 adds the real provider
+    # "stub" answers from the inputs, for tests and local work; "claude_code" is Claude through
+    # headless Claude Code (card M3-02, docs/llm-provider.md).
+    llm_provider: Literal["stub", "claude_code"] = "stub"
+    llm_model: str = "claude-opus-5-5"  # the model claude_code asks for
+    claude_code_command: str = "claude"  # the Claude Code CLI, a name on PATH or a full path
+    # Optional: without either, claude_code uses the machine's own Claude Code login. Set one
+    # where there is no login (Docker, CI). The token (from `claude setup-token`) uses a Claude
+    # plan's limits; the key is an Anthropic API key, billed per token. Never commit either.
+    claude_code_oauth_token: SecretStr | None = None
+    llm_api_key: SecretStr | None = None
     # "local" runs all-MiniLM-L6-v2 on the CPU; "fake" is a deterministic stand-in (card M2-03).
     embedder: Literal["local", "fake"] = "local"
     # Per request to the provider. One question makes two calls, each retried once (card M3-01).

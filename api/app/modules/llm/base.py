@@ -107,6 +107,13 @@ class LLMUnavailable(LLMError):
     """
 
 
+class LLMOutOfTime(LLMUnavailable):
+    """No time was left before the request's deadline, so the provider was never called.
+    `RetryingLLM` raises it instead of calling; it is an LLMUnavailable, so everything that
+    catches that still does, and its type alone tells the audit log the model never saw the
+    request (card M3-05)."""
+
+
 class LLMBadOutput(LLMError):
     """The provider answered, but not in the expected shape (e.g. a plan naming an unknown
     source type). Not retried. The planner step (card M3-03) falls back to searching the raw

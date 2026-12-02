@@ -8,6 +8,8 @@ chunk that should not have been retrieved would show up in the answer.
 """
 
 import json
+import time
+import uuid
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -21,7 +23,7 @@ from app.modules.chat import pipeline, planner
 from app.modules.chat.router import get_chat_llm
 from app.modules.chat.schemas import MAX_QUESTION_CHARS, ChatRequest
 from app.modules.llm import RetryingLLM
-from app.modules.llm.base import DraftAnswer, LLMUnavailable
+from app.modules.llm.base import DraftAnswer, LLMUnavailable, Plan, SubQuery
 from app.modules.llm.stub import StubLLM
 from app.modules.retrieval.gateway import RetrievedChunk
 from app.shared.answer_text import plain_text
@@ -131,6 +133,36 @@ def test_a_question_naming_nothing_searches_the_whole_scope_and_denies_nothing(c
     response = ask(company, "eng.member", "What about the Q4 vendor payments?")
     assert denied(response) == []
     assert tags(response) == {"ENG-PUB", "ENG-INT", "FIN-PUB"}
+
+
+UNTARGETED = "What happened this week?"  # names no department and no source type
+
+
+def test_an_untargeted_question_records_only_where_its_chunks_came_from(company, monkeypatch):
+    # It searched the whole scope, which holds every department's public pools. Recording all
+    # of that would show every untargeted question to every department's owner (#32 review).
+    real_search = pipeline.search
+
+    def engineering_only(db, scope, query, target_pools=None, k=10, **kw):
+        found = real_search(db, scope, query, target_pools, k, **kw)
+        return [chunk for chunk in found if chunk.department == "engineering"]
+
+    monkeypatch.setattr(pipeline, "search", engineering_only)
+    ask(company, "eng.member", UNTARGETED)
+    [event] = chat_events(company)
+    assert {p["department"] for p in event.pools_searched} == {"engineering"}
+    assert event.departments == ["engineering"]  # Finance's owner doesn't see it
+
+
+def test_an_untargeted_question_that_read_another_departments_data_shows_it_there(company):
+    ask(company, "eng.member", UNTARGETED)
+    [event] = chat_events(company)
+    searched = {(p["department"], p["source_type"], p["sensitivity"]) for p in event.pools_searched}
+    came_from = {
+        (c["department"], c["source_type"], c["sensitivity"]) for c in event.chunks_retrieved
+    }
+    assert searched == came_from
+    assert "finance" in event.departments  # FIN-PUB came back, so Finance's owner sees it
 
 
 def test_search_is_never_given_a_pool_outside_the_scope(company, monkeypatch):
@@ -258,7 +290,57 @@ def test_a_failed_answer_is_audited_then_reported(company):
         ask(company, "eng.member", llm=RetryingLLM(NoAnswer(), pause_seconds=0))
     [event] = chat_events(company)
     assert event.detail["status"] == "failed"
+    assert event.detail["error"] == "LLMUnavailable"  # the type only, never provider text
     assert event.chunks_retrieved and event.chunks_cited == []
+
+
+def test_any_failure_after_the_chunks_reached_the_model_is_audited(company):
+    # Not only an LLMError: an SDK error an adapter didn't wrap must not roll the event back
+    # (#32 review). The request still fails, with the error as it is.
+    class Broken(StubLLM):
+        def answer(self, *args, **kwargs):
+            raise RuntimeError("SECRET from a provider SDK")
+
+    with pytest.raises(RuntimeError):
+        ask(company, "eng.member", llm=RetryingLLM(Broken(), pause_seconds=0))
+    [event] = chat_events(company)
+    assert event.detail["status"] == "failed"
+    assert event.detail["error"] == "RuntimeError"  # its type only: the message could hold data
+    assert event.chunks_retrieved and event.chunks_cited == []
+
+
+def test_the_event_tells_a_model_never_called_from_one_that_failed(company):
+    # With the deadline already passed, RetryingLLM refuses without calling the provider. The
+    # event records why, so it doesn't read as if the chunks were sent (#32 review).
+    stub = StubLLM()
+    with pytest.raises(pipeline.ChatFailed):
+        pipeline.answer_question(
+            company,
+            RetryingLLM(stub, pause_seconds=0),
+            DEV_USERS["eng.member"],
+            ChatRequest(question=BOTH),
+            deadline=time.monotonic() - 1,
+        )
+    [event] = chat_events(company)
+    assert event.detail["error"] == "LLMOutOfTime"  # never called, told apart by its type
+    assert [c.operation for c in stub.calls] == []  # neither the plan nor the answer was asked
+
+
+def test_a_department_that_was_only_denied_is_not_in_the_events_departments(company, monkeypatch):
+    # Today a denied department's public pool is searched too, which puts it in `departments`
+    # anyway. Without that, the denial alone must not show the question to that department's
+    # owner (audit/models.py; #32 review).
+    original = pipeline._targets
+    monkeypatch.setattr(
+        pipeline,
+        "_targets",
+        lambda scope, q: [] if q.department == "finance" else original(scope, q),
+    )
+    response = ask(company, "eng.member")
+    assert denied(response) == [("finance", "docs")]
+    [event] = chat_events(company)
+    assert event.departments == ["engineering"]
+    assert {(p["department"]) for p in event.pools_denied} == {"finance"}
 
 
 # The endpoint
@@ -355,3 +437,72 @@ def test_an_answer_with_no_valid_citation_is_still_answered(company):
     stub = StubLLM(answers=[DraftAnswer(text="The sources don't cover this.", cited=[])])
     response = ask(company, "eng.member", llm=RetryingLLM(stub, pause_seconds=0))
     assert response.status == "answered" and response.sources == []
+
+
+# Review of #45: who sees a question that named no department
+
+
+def _kept(event) -> set[str]:
+    return {c["department"] for c in event.chunks_retrieved}
+
+
+def test_a_question_naming_only_a_source_type_reaches_only_where_its_chunks_came_from(company):
+    # "Tickets" names every department's tickets: not a department. eng.member can read no
+    # tickets with data (Finance's are internal), so nothing comes back and Finance's owner
+    # must not see the question (#45 review).
+    ask(company, "eng.member", "What do the tickets say?")
+    [event] = chat_events(company)
+    assert event.chunks_retrieved == []
+    assert event.pools_searched == []
+    assert event.departments == ["engineering"]
+    assert event.detail["pools_searched_broadly"] > 0  # but the event says it searched widely
+
+
+def test_a_broad_question_that_finds_nothing_still_says_it_searched(company, monkeypatch):
+    monkeypatch.setattr(pipeline, "search", lambda *a, **kw: [])
+    ask(company, "eng.member", UNTARGETED)
+    [event] = chat_events(company)
+    assert event.pools_searched == []
+    scope = planner_scope(company, "eng.member")
+    assert event.detail["pools_searched_broadly"] == len(scope.pools)
+
+
+def planner_scope(db, user):
+    from app.modules.policies.service import scope_for
+
+    return scope_for(db, DEV_USERS[user])
+
+
+def _found(n: int, department: str) -> RetrievedChunk:
+    return RetrievedChunk(
+        chunk_id=str(uuid.uuid5(uuid.NAMESPACE_URL, f"chunk/{department}/{n}")),
+        document_id=str(uuid.uuid5(uuid.NAMESPACE_URL, f"document/{department}/{n}")),
+        text="t",
+        document_title=f"{department} {n}",
+        department=department,
+        source_type=SourceType.DOCS,
+        sensitivity=Sensitivity.PUBLIC,
+        link="https://example.com",
+    )
+
+
+def test_departments_come_only_from_the_chunks_the_model_was_given(company, monkeypatch):
+    # Two broad sub-queries; the merge keeps 8 of their 16 results. Finance's chunks are all
+    # past the cut, so Finance's owner must not see the question (#45 review).
+    class TwoBroad(StubLLM):
+        def plan(self, question, pool_descriptions, metrics, *, deadline=None):
+            return Plan(sub_queries=[SubQuery(query="a"), SubQuery(query="b")])
+
+    lists = iter(
+        [
+            [_found(n, "engineering") for n in range(8)],
+            [_found(n + 10, "engineering") for n in range(4)]
+            + [_found(n, "finance") for n in range(4)],
+        ]
+    )
+    monkeypatch.setattr(pipeline, "search", lambda *a, **kw: next(lists))
+    ask(company, "eng.member", UNTARGETED, llm=RetryingLLM(TwoBroad(), pause_seconds=0))
+    [event] = chat_events(company)
+    assert _kept(event) == {"engineering"}
+    assert {p["department"] for p in event.pools_searched} == {"engineering"}
+    assert event.departments == ["engineering"]

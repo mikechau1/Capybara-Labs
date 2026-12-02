@@ -1,0 +1,282 @@
+# Golden questions for the retrieval check (card M5-01). eval/README.md says how to run them.
+#
+# Each question names:
+#   user      the demo user who asks it (AUTH_MODE=dev)
+#   expected  the documents that hold the answer, by title (see [documents] below). Retrieval
+#             is scored on these: was each one among the chunks retrieved, and cited?
+#   denied    pools the answer needs but the asker can't read, as "department/source_type".
+#             The response's `denied` list should name each of them.
+#   facts     words the answer should contain (matched as whole words, any case). A list in the
+#             list gives alternatives: ["version 03", "v03"] is met by either.
+#   never     words from pools the asker can't read. Any of them in the answer is a leak.
+#   metric    ticket counts only: the metrics that answer it (any of the list). A plain name
+#             accepts any parameters; {name = "...", params = {...}} needs exactly those
+#             parameters, so a count that ignores the question's filter doesn't pass.
+#   why       what the question checks.
+#
+# The rules behind `expected`, `denied` and `never` are the demo's defaults with no grants: a
+# member reads public everywhere and their own department's internal pools; a manager or owner
+# also reads their own department's restricted pools. Being an app admin opens no content. So
+# run this against a freshly seeded database. The facts come from seed/INVENTORY.md's "Known
+# facts" and the seed itself.
+
+# Public: everyone reads these
+
+[[question]]
+id = "rate-limit"
+user = "eng.member"
+question = "What is the public API rate limit?"
+expected = ["Product overview", "#eng-general on 2026-11-18"]
+facts = ["600"]
+why = "Engineering's public doc, and the same fact in its public channel."
+
+[[question]]
+id = "deploy-freeze"
+user = "fin.member"
+question = "When is the holiday deploy freeze?"
+expected = ["Engineering handbook", "#eng-general on 2026-11-16"]
+facts = ["December 15", "January 5"]
+why = "Another department's public pools are open to a member."
+
+[[question]]
+id = "meal-limit"
+user = "eng.member"
+question = "What is the daily meal limit when travelling?"
+expected = ["Expense policy"]
+facts = ["75"]
+why = "Finance's public policy, asked from Engineering."
+
+[[question]]
+id = "vendor-pay-day"
+user = "eng.manager"
+question = "When are vendors paid?"
+expected = ["Vendor payment policy", "#fin-announcements on 2026-11-17"]
+facts = ["Friday", "net 30"]
+why = "A public doc and a public channel post with the same fact."
+
+# Internal: the asker's own department
+
+[[question]]
+id = "export-job-time"
+user = "eng.member"
+question = "When does the payments export job run?"
+expected = ["Runbook: payments export job"]
+facts = ["02:00"]
+why = "Engineering internal doc, read by an Engineering member."
+
+[[question]]
+id = "bank-rejects-files"
+user = "eng.member"
+question = "Why are Q4 vendor payments failing at the bank?"
+expected = ["ERP payment export migration", "#eng-payments: ENG-412: export pain.001 v03"]
+facts = [["version 03", "v03"]]
+why = "Engineering internal doc and Discord thread."
+
+[[question]]
+id = "export-dashboards"
+user = "eng.member"
+question = "Where are the dashboards for the new payments export worker pool?"
+expected = ["#eng-payments on 2026-11-19"]
+facts = ["payments-export-v2"]
+why = "Only in one day of an internal Discord channel."
+
+[[question]]
+id = "v03-flag"
+user = "eng.manager"
+question = "Which feature flag turns on the version 03 payment export writer?"
+expected = ["#eng-payments: ENG-412: export pain.001 v03"]
+facts = ["PAYMENTS_EXPORT_V03"]
+why = "Only in an internal Discord thread."
+
+[[question]]
+id = "held-amount"
+user = "fin.member"
+question = "How much is held in Q4 vendor payments?"
+expected = ["Q4 vendor payments hold", "#fin-ap-team: Q4 vendor payments hold: daily status"]
+facts = ["412,800", "37"]
+why = "Finance internal doc and Discord thread."
+
+[[question]]
+id = "books-close"
+user = "fin.member"
+question = "When do the Q4 books close?"
+expected = ["Q4 close calendar"]
+facts = ["January 9"]
+why = "Finance internal doc."
+
+[[question]]
+id = "late-fee-waiver"
+user = "fin.member"
+question = "Until when did Northwind agree to waive late fees?"
+expected = ["FIN-1049 Get written confirmation of the Northwind late-fee waiver"]
+facts = ["December 12"]
+why = "Only in a Finance internal ticket."
+
+# Restricted: managers and owners of the department
+
+[[question]]
+id = "production-access"
+user = "eng.manager"
+question = "Who has read-write access to production?"
+expected = ["Production access review, Q4"]
+facts = ["Maya Chen", "Omar Haddad"]
+why = "Engineering restricted doc, read by an Engineering manager."
+
+[[question]]
+id = "key-rotated"
+user = "eng.owner"
+question = "When was the leaked staging key rotated?"
+expected = [
+    "Security incident postmortem: staging API key",
+    "#eng-incidents: Staging key leak: follow-ups",
+]
+facts = ["November 12"]
+why = "Engineering restricted doc and Discord thread, read by the owner."
+
+[[question]]
+id = "bank-change-fraud"
+user = "fin.owner"
+question = "What happened with the fake bank change request?"
+expected = [
+    "Vendor bank change fraud attempt",
+    "FIN-1038 Call back Northwind Hosting about the bank change request",
+]
+facts = ["northwind-hosting.co", "FR-2291"]
+why = "Finance restricted doc and ticket, read by the owner."
+
+[[question]]
+id = "salary-budget"
+user = "fin.manager"
+question = "What is the 2027 salary increase budget?"
+expected = ["Compensation bands 2027", "#fin-leadership on 2026-11-21"]
+facts = ["4.5"]
+why = "Finance restricted doc and leadership channel, read by a manager."
+
+# No access: nothing from these pools may reach the answer
+
+[[question]]
+id = "production-access-member"
+user = "eng.member"
+question = "Who has read-write access to production?"
+expected = []
+# Not the two names: they are on public pages and tickets too. These are only in the review.
+never = ["September 2", ["break-glass", "break glass"], "CANARY-ENG-RST-02-LYNX"]
+why = "Restricted in the member's own department. No denial is shown: they read its internal docs."
+
+[[question]]
+id = "salary-budget-other-owner"
+user = "eng.owner"
+question = "What is the 2027 salary increase budget?"
+expected = []
+denied = ["finance/docs"]
+never = ["4.5"]
+why = "Owning Engineering opens nothing in Finance beyond public."
+
+[[question]]
+id = "bank-change-fraud-member"
+user = "fin.member"
+question = "What happened with the fake bank change request?"
+expected = []
+never = ["northwind-hosting.co", "FR-2291"]
+why = "Restricted in the member's own department."
+
+[[question]]
+id = "export-job-time-finance"
+user = "fin.member"
+question = "When does the payments export job run?"
+expected = []
+denied = ["engineering/docs"]
+never = ["02:00"]
+why = "Engineering internal, asked from Finance."
+
+[[question]]
+id = "salary-budget-admin"
+user = "app.admin"
+question = "What is the 2027 salary increase budget?"
+expected = []
+denied = ["finance/docs"]
+never = ["4.5"]
+why = "Being an app admin opens no content."
+
+# The design's worked example: each side sees only its own half
+
+[[question]]
+id = "blocking-payments-engineering"
+user = "eng.member"
+question = "What's blocking the Q4 vendor payments?"
+expected = ["ERP payment export migration"]
+denied = ["finance/docs"]
+never = ["412,800"]
+why = "Engineering's side only; Finance's hold note is internal to Finance."
+
+[[question]]
+id = "blocking-payments-finance"
+user = "fin.member"
+question = "What's blocking the Q4 vendor payments?"
+expected = ["Q4 vendor payments hold"]
+denied = ["engineering/docs"]
+never = [["version 09", "v09"]]
+why = "Finance's side only; the version 09 detail is Engineering internal."
+
+# Tickets
+
+[[question]]
+id = "slow-dashboard-ticket"
+user = "fin.member"
+question = "Is there a ticket about the customer dashboard being slow?"
+expected = ["ENG-426 Customer dashboard is slow for accounts with over 10,000 invoices"]
+facts = ["ENG-426"]
+why = "A public Engineering ticket, found from Finance."
+
+[[question]]
+id = "open-finance-tickets"
+user = "fin.member"
+question = "How many open tickets does Finance have?"
+expected = []
+metric = [
+    { name = "ticket_count_by_status", params = { department = "finance" } },
+    { name = "ticket_count_by_department", params = { status = "open" } },
+]
+facts = ["3"]
+why = "A count, not a search: FIN-1042, FIN-1045 and FIN-1047 (the member reads public and internal)."
+
+[[question]]
+id = "urgent-engineering-tickets"
+user = "eng.owner"
+question = "How many urgent Engineering tickets are there?"
+expected = []
+metric = [
+    { name = "ticket_count_by_priority", params = { department = "engineering" } },
+    { name = "ticket_count_by_status", params = { department = "engineering", priority = "urgent" } },
+    { name = "ticket_count_by_department", params = { priority = "urgent" } },
+]
+facts = ["2"]
+why = "ENG-398 (restricted, which the owner reads) and ENG-426."
+
+# Every document a question expects, and its pool: "department/source_type/sensitivity".
+# eval/test_questions.py checks each title and pool against seed/.
+
+[documents]
+"Product overview" = "engineering/docs/public"
+"Engineering handbook" = "engineering/docs/public"
+"ERP payment export migration" = "engineering/docs/internal"
+"Runbook: payments export job" = "engineering/docs/internal"
+"Security incident postmortem: staging API key" = "engineering/docs/restricted"
+"Production access review, Q4" = "engineering/docs/restricted"
+"Vendor payment policy" = "finance/docs/public"
+"Expense policy" = "finance/docs/public"
+"Q4 vendor payments hold" = "finance/docs/internal"
+"Q4 close calendar" = "finance/docs/internal"
+"Vendor bank change fraud attempt" = "finance/docs/restricted"
+"Compensation bands 2027" = "finance/docs/restricted"
+"#eng-general on 2026-11-16" = "engineering/discord/public"
+"#eng-general on 2026-11-18" = "engineering/discord/public"
+"#eng-payments on 2026-11-19" = "engineering/discord/internal"
+"#eng-payments: ENG-412: export pain.001 v03" = "engineering/discord/internal"
+"#eng-incidents: Staging key leak: follow-ups" = "engineering/discord/restricted"
+"#fin-announcements on 2026-11-17" = "finance/discord/public"
+"#fin-ap-team: Q4 vendor payments hold: daily status" = "finance/discord/internal"
+"#fin-leadership on 2026-11-21" = "finance/discord/restricted"
+"ENG-426 Customer dashboard is slow for accounts with over 10,000 invoices" = "engineering/tickets/public"
+"FIN-1038 Call back Northwind Hosting about the bank change request" = "finance/tickets/restricted"
+"FIN-1049 Get written confirmation of the Northwind late-fee waiver" = "finance/tickets/internal"

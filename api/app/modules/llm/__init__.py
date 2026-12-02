@@ -1,5 +1,8 @@
 """llm: the only module that talks to a language model. Cards M3-01 (interface, stub), M3-02.
 
+Providers: "stub" (`stub.py`) and "claude_code" (`claude_code.py`, Claude through headless
+Claude Code), chosen with LLM_PROVIDER.
+
 No other module imports a provider SDK (tests/test_llm.py checks). The model gets no tools.
 
     from app.modules.llm import get_llm
@@ -46,6 +49,7 @@ from app.modules.llm.base import (
     DraftAnswer,
     LLMBadOutput,
     LLMError,
+    LLMOutOfTime,
     LLMUnavailable,
     Plan,
     Turn,
@@ -53,7 +57,16 @@ from app.modules.llm.base import (
 from app.modules.llm.stub import StubLLM
 from app.modules.retrieval.gateway import RetrievedChunk
 
-__all__ = ["LLM", "LLMBadOutput", "LLMError", "LLMUnavailable", "RetryingLLM", "Turn", "get_llm"]
+__all__ = [
+    "LLM",
+    "LLMBadOutput",
+    "LLMError",
+    "LLMOutOfTime",
+    "LLMUnavailable",
+    "RetryingLLM",
+    "Turn",
+    "get_llm",
+]
 
 log = logging.getLogger(__name__)
 T = TypeVar("T")
@@ -116,7 +129,7 @@ class RetryingLLM:
 
     def _call(self, operation: str, call: Callable[[], T], deadline: float | None) -> T:
         if not self._fits(deadline):
-            raise LLMUnavailable(f"no time left for the LLM {operation} call")
+            raise LLMOutOfTime(f"no time left for the LLM {operation} call")
         attempt = 1
         while True:
             try:
@@ -134,8 +147,16 @@ class RetryingLLM:
                 attempt += 1
 
 
+def _claude_code(settings: Settings) -> LLM:
+    # Imported here: the stub, and every test that uses it, never needs the CLI adapter.
+    from app.modules.llm.claude_code import ClaudeCodeLLM
+
+    return ClaudeCodeLLM(settings)
+
+
 _PROVIDERS: dict[str, Callable[[Settings], LLM]] = {
     "stub": lambda settings: StubLLM(),
+    "claude_code": _claude_code,
 }
 
 
