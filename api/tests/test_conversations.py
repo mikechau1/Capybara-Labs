@@ -188,7 +188,22 @@ def test_the_fallback_still_searches_the_question_it_follows():
         Failing(), "and engineering?", POOLS, {}, earlier=["Vendor payment delays in finance?"]
     )
     assert planned.fell_back
-    assert planned.plan.sub_queries[0].query == "Vendor payment delays in finance? and engineering?"
+    assert planned.plan.sub_queries[0].query == "and engineering? Vendor payment delays in finance?"
+
+
+def test_the_fallback_never_cuts_off_the_question_after_a_long_one():
+    # #51 review: the earlier question went first and the fallback keeps only its first 1000
+    # characters, so after a long question the new one was cut off and never searched.
+    class Failing(StubLLM):
+        def plan(self, *args, **kwargs):
+            raise LLMUnavailable("down")
+
+    long_one = " ".join(["vendor payment delays"] * 60)  # about 1,300 characters
+    planned = plan_question(
+        Failing(), "When does the export job run?", POOLS, {}, earlier=[long_one]
+    )
+    assert planned.fell_back
+    assert planned.plan.sub_queries[0].query == "When does the export job run?"
 
 
 def test_the_planner_prompt_gives_earlier_questions_as_data_before_the_question():

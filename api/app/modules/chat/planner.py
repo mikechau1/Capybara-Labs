@@ -132,10 +132,15 @@ def plan_question(
     before = before[-MAX_EARLIER_QUESTIONS:]
     # Passed only when there are some (see LLM.plan).
     more = {"earlier": before} if before else {}
-    # The fallback names no pool, so the previous question can only widen what it finds.
+    # The fallback names no pool, so the previous question can only widen what it finds. It
+    # goes after the new question, and only if both fit the fallback whole: the fallback keeps
+    # the first MAX_FALLBACK_CHARS, so a long earlier question in front would cut the new one
+    # off and search only the old topic (#51 review).
     searched = question
-    if before and len(f"{before[-1]}\n{question}") <= MAX_QUESTION_CHARS:
-        searched = f"{before[-1]}\n{question}"
+    if before:
+        both = f"{question}\n{before[-1]}"
+        if len(" ".join(both.split())) <= MAX_FALLBACK_CHARS:
+            searched = both
     try:
         plan = llm.plan(question, pool_descriptions, metrics, deadline=deadline, **more)
     except LLMError as exc:
