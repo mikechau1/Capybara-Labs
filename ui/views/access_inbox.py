@@ -17,7 +17,7 @@ import streamlit as st
 
 from components.common import dev_label, show_api_error
 from core import api_client
-from views.policies import LEVELS, describe_grant, earliest_day, latest_day
+from views.policies import LEVELS, TOO_SOON, describe_grant, earliest_day, latest_day
 
 DEFAULT_DAYS = 30
 MAX_NOTE = 1000
@@ -73,7 +73,12 @@ def _render_request(req: dict) -> None:
         # UTC days, since the chosen day ends at 23:59:59 UTC, and only days the API accepts
         # (views/policies.py: at least 5 minutes away, at most 3650 days).
         now = _now()
-        first, last = earliest_day(now), latest_day(now)
+        # The minimum is fixed when the form first shows. If it moved past the chosen day (that
+        # UTC day ending while the inbox is open), Streamlit would quietly swap the chosen day
+        # for the default, a month later, and Approve would send that. The real check is at
+        # Approve, against the earliest day then (the same fix as views/policies.py).
+        first = st.session_state.setdefault(f"approve-until-min-{rid}", earliest_day(now))
+        last = latest_day(now)
         last_day = st.date_input(
             "Until (end of that day, UTC)",
             value=min(first + timedelta(days=DEFAULT_DAYS), last),
@@ -92,8 +97,11 @@ def _render_request(req: dict) -> None:
             "Note to the requester (optional)", max_chars=MAX_NOTE, key=f"approve-note-{rid}"
         )
         if st.button("Approve", type="primary", key=f"approve-{rid}"):
-            body = {k: grant[k] for k in ("max_sensitivity", "expires_at")}
-            _decide(req, "approve", body | {"note": note.strip() or None})
+            if last_day < earliest_day(now):
+                st.error(TOO_SOON)  # and the Deny form below still shows
+            else:
+                body = {k: grant[k] for k in ("max_sensitivity", "expires_at")}
+                _decide(req, "approve", body | {"note": note.strip() or None})
 
         # ---- REGION: deny form ----
         with st.expander("Deny"):

@@ -529,3 +529,22 @@ def test_the_menu_count_is_read_once_until_a_decision(monkeypatch):
     at.session_state["decided"] = True
     at.run()
     assert len(gets) == 2
+
+
+def test_a_day_that_ends_while_the_inbox_is_open_is_refused_not_swapped(monkeypatch):
+    # The owner picks the earliest day at 23:54 UTC and clicks Approve at 23:56, when that day
+    # ends in under 5 minutes. The page must refuse it and say so, not send the picker's
+    # default (a month later) because the minimum moved past the chosen day.
+    clock = {"now": datetime(2026, 12, 1, 23, 54, tzinfo=UTC)}
+    monkeypatch.setattr(access_inbox, "_now", lambda: clock["now"])
+    api = FakeApi([a_request()])
+    inbox = page(monkeypatch, api, "access_inbox", FIN_OWNER)
+    inbox.date_input(key="approve-until-r1").set_value(date(2026, 12, 1))
+    inbox.run()
+    assert inbox.info[0].value.endswith("until 1 December 2026.")
+
+    clock["now"] = datetime(2026, 12, 1, 23, 56, tzinfo=UTC)
+    inbox.button(key="approve-r1").click().run()
+    assert api.posts == []
+    assert inbox.date_input(key="approve-until-r1").value == date(2026, 12, 1)
+    assert any("pick a later day" in e.value for e in inbox.error)
