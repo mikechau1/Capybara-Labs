@@ -67,7 +67,7 @@ Each module's `__init__.py` says what it owns and which cards built it.
 | `auth` | Token validation (or dev users), the current user and their department and role |
 | `policies` | Grants, the scope (what a user may read), access requests |
 | `sources` | Registered sources, the connectors (docs, Discord, tickets), ingestion and chunking, the scheduler, the seed and the demo reset |
-| `retrieval` | The gateway, the only code that reads chunks, and the ticket metrics |
+| `retrieval` | The gateway, the only code that reads chunks, the ticket metrics, and the document viewer (one whole document, within the reader's scope; each view audited) |
 | `llm` | The model interface, the Claude Code adapter, the stub, and the two prompts |
 | `chat` | The question pipeline, the planner and answer steps, conversations |
 | `audit` | The append-only audit log, and the API that reads it per department |

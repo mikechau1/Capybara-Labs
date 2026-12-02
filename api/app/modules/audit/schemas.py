@@ -25,6 +25,7 @@ EventType = Literal[
     "access_request_approved",
     "access_request_denied",
     "access_request_expired",
+    "document_viewed",  # a cited doc or ticket opened in the viewer (issue #56, migration 0010)
 ]
 EVENT_TYPES: tuple[str, ...] = get_args(EventType)
 

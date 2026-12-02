@@ -50,6 +50,7 @@ What the model is sent, including how chunk text is fenced off as untrusted data
 
 import logging
 import re
+import uuid
 from typing import Literal
 
 from pydantic import BaseModel
@@ -130,10 +131,20 @@ def answer_from_chunks(
             source_type=chunk.source_type,
             link=chunk.link,
             snippet=snippet(clean(chunk.text)),
+            document_id=_viewable(chunk.document_id),
         )
         for number, chunk in enumerate(cited, start=1)
     ]
     return CheckedAnswer(text=to_markdown(pieces), sources=sources, cited=cited, status="answered")
+
+
+def _viewable(document_id: str) -> str | None:
+    """The id the document viewer opens (issue #56), or None for a source with no document: a
+    ticket count's id is "metric:..." (card M4-08), not a document's UUID."""
+    try:
+        return str(uuid.UUID(document_id))
+    except ValueError:
+        return None
 
 
 def check_citations(text: str, sent: int) -> tuple[list[Piece], list[int], list[str]]:

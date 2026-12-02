@@ -27,6 +27,7 @@ EVENT_WORDS = {
     "access_request_approved": "Request approved",
     "access_request_denied": "Request denied",
     "access_request_expired": "Request expired",
+    "document_viewed": "Document opened",
 }
 EVENT_TYPES = list(EVENT_WORDS)
 LIMIT = 200

@@ -155,6 +155,7 @@ ruff check . && ruff format --check .
 | `modules/sources/router.py` | Sources list, Sync now | M4-10 |
 | `modules/sources/reset.py` | Returns the demo to its starting state | M5-04 |
 | `modules/retrieval/gateway.py` | The only reader of chunks | M2-07 |
+| `modules/retrieval/documents.py`, `router.py` | Document viewer: a whole cited document, only within the reader's scope (`GET /documents/{id}`) | #56 |
 | `modules/llm/` | Model interface, stub, provider adapter | M3-01, M3-02 |
 | `modules/llm/prompts.py` | What the model is sent to plan and to answer | M3-03, M3-04 |
 | `modules/chat/planner.py` | Planner step: where to search, checked | M3-03 |

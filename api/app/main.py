@@ -17,6 +17,7 @@ from app.modules.audit.router import router as audit_router
 from app.modules.auth.router import router as auth_router
 from app.modules.chat.router import router as chat_router
 from app.modules.policies.router import router as policies_router
+from app.modules.retrieval.router import router as documents_router
 from app.modules.sources.router import router as sources_router
 from app.shared.errors import install_error_handlers
 from app.shared.logs import RequestContextMiddleware, configure_logging
@@ -24,7 +25,14 @@ from app.shared.readiness import readiness
 
 API_PREFIX = "/api/v1"
 
-ROUTERS = [auth_router, chat_router, policies_router, sources_router, audit_router]
+ROUTERS = [
+    auth_router,
+    chat_router,
+    policies_router,
+    sources_router,
+    audit_router,
+    documents_router,
+]
 
 
 @asynccontextmanager

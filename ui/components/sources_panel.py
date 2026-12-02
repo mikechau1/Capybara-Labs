@@ -9,6 +9,8 @@ an image.
 
 import streamlit as st
 
+from components.document_viewer import open_document, web_link
+
 
 def source_anchor(number: int) -> str:
     return f"source-{number}"
@@ -21,11 +23,12 @@ def render_sources_panel(sources: list[dict]) -> None:
         return
     for source in sorted(sources, key=lambda s: s["number"]):
         with st.container(border=True):
-            render_source(source, anchor=True)
+            render_source(source, anchor=True, key="panel")
 
 
-def render_source(source: dict, anchor: bool = False) -> None:
-    """One source. `anchor` only in the panel, so each number has one link target."""
+def render_source(source: dict, anchor: bool = False, key: str = "") -> None:
+    """One source. `anchor` only in the panel, so each number has one link target. `key` tells
+    apart the places one source is drawn (the panel, an earlier turn's list)."""
     number = source["number"]
     if anchor:
         st.subheader(f"\\[{number}\\]", anchor=source_anchor(number))
@@ -34,5 +37,11 @@ def render_source(source: dict, anchor: bool = False) -> None:
     st.text(source["title"])
     st.caption(f"{source['department'].title()} · {source['source_type']}")
     st.text(source["snippet"])
-    if source["link"]:  # a ticket count (card M4-08) is counted live and has nothing to open
-        st.link_button("Open", source["link"])
+    # Open: the whole document in the viewer (issue #56), or else a real web page. A ticket
+    # count (card M4-08) has neither; a docs path or the tickets' placeholder is never a link.
+    document_id = source.get("document_id")
+    if document_id:
+        if st.button("Open", key=f"open-{key}-{number}-{document_id}"):
+            open_document(document_id)
+    elif link := web_link(source.get("link")):
+        st.link_button("Open", link)
