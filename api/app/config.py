@@ -29,6 +29,9 @@ class Settings(BaseSettings):
     # never stored in a source's config. Sources that replay a saved copy don't need it.
     discord_bot_token: str = Field(default="", repr=False)
     discord_api_base: str = "https://discord.com/api/v10"
+    # The mock ticketing system's database (card M4-07), as a login that can only read it. Holds
+    # a password, so only ever from the environment, never stored in a source's config.
+    tickets_database_url: str = Field(default="", repr=False)
 
     @field_validator("log_level", mode="before")
     @classmethod
