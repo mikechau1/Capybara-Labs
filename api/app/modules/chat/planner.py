@@ -43,15 +43,18 @@ sources is still named to every user's planner (and so can be learned). Team dec
 accept that (names only, no content), or build `available` from pools the company is happy to
 name to everyone.
 
-For M3-06: the planner sees only the question. A follow-up ("and for engineering?") needs the
-conversation's earlier question folded in before planning.
+Follow-ups (card M3-06): `earlier` holds the conversation's last MAX_EARLIER_QUESTIONS
+questions. The model gets them only to understand a question that can't stand alone ("and for
+engineering?") and plans the question by its own words otherwise, so an unrelated question
+isn't planned (and denied) like the one before it. The fallback, which names no pool, searches
+the previous question and this one together, so a follow-up still finds its subject.
 
 Pools outside the user's scope are not the planner's business: M3-05 intersects the plan with
 the scope and reports the rest as denied.
 """
 
 import logging
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 
 from pydantic import BaseModel, ValidationError
 
@@ -63,6 +66,7 @@ log = logging.getLogger(__name__)
 
 MAX_SUB_QUERIES = 3
 MAX_QUESTION_CHARS = 4000  # M3-05 should give ChatRequest.question the same max_length
+MAX_EARLIER_QUESTIONS = 2  # a follow-up of a follow-up still has its subject (card M3-06)
 MAX_QUERY_CHARS = 300  # a search phrase, not a paragraph
 MAX_FALLBACK_CHARS = 1000  # the raw question searched as it is, cut at a word if longer
 MAX_METRIC_PARAMS = 5
@@ -109,10 +113,12 @@ def plan_question(
     metrics: dict[str, str],
     *,
     deadline: float | None = None,
+    earlier: Sequence[str] = (),
 ) -> PlannedSearch:
     """Where to search for `question`: the model's plan if it passes every check, otherwise
     the fallback. Raises ValueError for a question with no visible text or longer than
-    MAX_QUESTION_CHARS (the endpoint refuses those first)."""
+    MAX_QUESTION_CHARS (the endpoint refuses those first). `earlier`: the conversation's
+    earlier questions, oldest first; only the last MAX_EARLIER_QUESTIONS are used."""
     if len(question) > MAX_QUESTION_CHARS:
         raise ValueError("the question is too long")
     if not visible(question):
@@ -120,13 +126,21 @@ def plan_question(
     # The model, and the fallback, get the question without characters that have no place in
     # it (controls, lone surrogates, ...): every LLM, the stub included, then sees clean text.
     question = clean(question)
+    before = [clean(q)[:MAX_QUESTION_CHARS] for q in earlier if visible(q)]
+    before = before[-MAX_EARLIER_QUESTIONS:]
+    # Passed only when there are some (see LLM.plan).
+    more = {"earlier": before} if before else {}
+    # The fallback names no pool, so the previous question can only widen what it finds.
+    searched = question
+    if before and len(f"{before[-1]}\n{question}") <= MAX_QUESTION_CHARS:
+        searched = f"{before[-1]}\n{question}"
     try:
-        plan = llm.plan(question, pool_descriptions, metrics, deadline=deadline)
+        plan = llm.plan(question, pool_descriptions, metrics, deadline=deadline, **more)
     except LLMError as exc:
-        return _fallback(question, f"the model failed ({type(exc).__name__})")
+        return _fallback(searched, f"the model failed ({type(exc).__name__})")
     checked, problem = check_plan(plan, pool_descriptions, metrics)
     if problem is not None:
-        return _fallback(question, problem)
+        return _fallback(searched, problem)
     return PlannedSearch(plan=checked, fell_back=False)
 
 

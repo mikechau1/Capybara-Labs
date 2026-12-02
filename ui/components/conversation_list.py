@@ -30,6 +30,8 @@ def render_conversation_list() -> str | None:
         if st.button("New conversation", icon=":material/add:"):
             st.session_state["conversation_id"] = None
             st.session_state["chat_turns"] = []
+            # The page has already read the old turns this run (#35 review): draw it again.
+            st.rerun()
         if notice := st.session_state.pop("conversation_notice", None):
             st.caption(notice)
         try:
