@@ -9,7 +9,8 @@ exactly as Discord's REST API (v10) returns them:
      "channels": [<channel objects, threads included>],
      "messages": {"<channel or thread id>": [<message objects>]}}
 
-`replay_transport(snapshot)` answers the API calls the Discord connector makes, from the snapshot,
+`replay_transport(snapshot)` answers the API calls the Discord connector (and `discord connect`)
+makes, from the snapshot,
 with Discord's documented behaviour (newest first, `limit` 1 to 100, `before`/`after`/`around`
 exclusive, archived threads newest-archived first with `has_more`) and Discord's error shapes.
 Plugged into an httpx client, the connector runs exactly as against Discord. That is how:
@@ -135,6 +136,11 @@ def replay_transport(snapshot: Snapshot, log: ReplayLog | None = None) -> httpx.
 
 def _route(snapshot: Snapshot, parts: list[str], params: dict[str, str]) -> httpx.Response:
     match parts:
+        case ["guilds", guild_id, "channels"]:
+            if guild_id != snapshot.guild["id"]:
+                return _error(404, 10004, "Unknown Guild")
+            rooms = [c for c in snapshot.channels.values() if c.get("type") not in THREAD_TYPES]
+            return httpx.Response(200, json=rooms)  # Discord leaves threads out of this list
         case ["guilds", guild_id, "threads", "active"]:
             if guild_id != snapshot.guild["id"]:
                 return _error(404, 10004, "Unknown Guild")

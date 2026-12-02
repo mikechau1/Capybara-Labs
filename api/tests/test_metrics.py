@@ -10,7 +10,6 @@ out by hand, not by asking `resolve_scope`:
 """
 
 import logging
-from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -485,19 +484,19 @@ def test_a_slow_ticket_system_is_cut_off_by_the_statement_timeout(company):
     assert time.monotonic() - started < 1.9
 
 
-def test_counts_crowd_out_neither_the_cap_nor_the_searches(ingested, monkeypatch):
-    real = metrics.compute
+def add_departments(db: Session, count: int) -> list[str]:
+    """`count` more departments, each with a tickets source reading the finance team, so every
+    user can read their public tickets."""
+    ids = [f"dept-{i:02d}" for i in range(count)]
+    for department in ids:
+        source = make.source(db, department, SourceType.TICKETS, name=f"{department}-tickets")
+        source.config = {"department": "finance"}
+    db.flush()
+    return ids
 
-    def many_departments(*args, **kwargs):
-        result = real(*args, **kwargs)
-        [count] = result.counts[:1]
-        clones = tuple(
-            replace(count, department=f"dept-{i:02d}", department_name=f"Dept {i}")
-            for i in range(11)
-        )
-        return replace(result, counts=clones)
 
-    monkeypatch.setattr(metrics, "compute", many_departments)
+def test_counts_crowd_out_neither_the_cap_nor_the_searches(ingested):
+    add_departments(ingested, 9)  # 11 departments with tickets in all
     llm = Counting("ticket_count_by_department", {})
     ask(ingested, "fin.member", llm, question="How many finance tickets are open?")
     [answer_call] = [c for c in llm.calls if c.operation == "answer"]
@@ -506,6 +505,124 @@ def test_counts_crowd_out_neither_the_cap_nor_the_searches(ingested, monkeypatch
     assert len(chunks) <= pipeline.MAX_CHUNKS
     assert len(counts) == pipeline.MAX_METRIC_SOURCES
     assert len(chunks) > len(counts)  # searches still have room
+
+
+# Found reviewing #41 again: with more departments than fit, the cut was by id, silent, and
+# made after every department was queried.
+
+
+def test_a_limited_count_puts_the_askers_department_first_then_names(company):
+    extra = add_departments(company, 5)  # Dept-00 ... Dept-04 sort before Engineering, Finance
+    result = compute(
+        company,
+        scope_for(company, DEV_USERS["fin.member"]),
+        "ticket_count_by_department",
+        {},
+        max_departments=3,
+        prefer="finance",
+    )
+    assert [c.department for c in result.counts] == ["finance", extra[0], extra[1]]
+    assert result.omitted == ("Dept-02", "Dept-03", "Dept-04", "Engineering")
+
+
+def test_a_limited_count_tells_the_model_it_is_partial(company):
+    add_departments(company, 5)
+    result = compute(
+        company,
+        scope_for(company, DEV_USERS["fin.member"]),
+        "ticket_count_by_department",
+        {},
+        max_departments=2,
+        prefer="finance",
+    )
+    for source in result.sources():
+        assert "Not counted, to keep the answer short: 5 more departments" in source.text
+        assert "This is not every department's count." in source.text
+    unlimited = count_for(company, "fin.member", "ticket_count_by_department")
+    assert unlimited.omitted == () and "Not counted, to keep" not in unlimited.sources()[0].text
+
+
+def test_departments_left_out_are_neither_queried_nor_audited(ingested, monkeypatch):
+    extra = add_departments(ingested, 9)
+    queried: list[str] = []
+    real = metrics._tickets
+
+    def spy(tickets, metric, params, source, levels, window, ends):
+        queried.append(source.department_id)
+        return real(tickets, metric, params, source, levels, window, ends)
+
+    monkeypatch.setattr(metrics, "_tickets", spy)
+    llm = Counting("ticket_count_by_department", {})
+    ask(ingested, "fin.member", llm, question="What was said on discord about it?")
+    counted = {"finance", *extra[:3]}  # fin.member's own first, then by name
+    assert set(queried) == counted
+    event = the_chat_event(ingested)
+    ticket_departments = {
+        p["department"] for p in event.pools_searched if p["source_type"] == "tickets"
+    }
+    assert ticket_departments == counted
+    assert set(event.detail["metric"]["departments_counted"]) == counted
+
+
+def test_every_counting_statement_shares_one_time_budget(company):
+    # Each statement takes 0.4 s and a count needs two per department: four for two
+    # departments, 1.6 s. With 1 s left, the budget runs out part way, instead of each
+    # statement getting the whole second.
+    import time
+    from contextlib import contextmanager
+
+    from sqlalchemy import event as sa_event
+
+    from app.modules.sources.connectors.tickets import connect_to
+
+    def slow(conn, cursor, statement, parameters, context, executemany):
+        if "ticketing.tickets" in statement:
+            statement = statement.replace(
+                "FROM ticketing.tickets WHERE",
+                "FROM ticketing.tickets WHERE pg_sleep(0.4) IS NOT NULL AND",
+            )
+        return statement, parameters
+
+    base = connect_to(company.get_bind().engine.url.render_as_string(hide_password=False))
+
+    @contextmanager
+    def connect():
+        with base() as conn:
+            sa_event.listen(conn, "before_cursor_execute", slow, retval=True)
+            yield conn
+
+    started = time.monotonic()
+    with pytest.raises(ConnectorError):
+        compute(
+            company,
+            scope_for(company, DEV_USERS["fin.member"]),
+            "ticket_count_by_department",
+            {},
+            connect=connect,
+            deadline=time.monotonic() + 1.0,
+        )
+    assert time.monotonic() - started < 1.4
+
+
+def test_connecting_gets_only_the_time_left(company, monkeypatch):
+    import time
+
+    seen = {}
+
+    def fake_connect_to(url, connect_timeout=None):
+        seen["timeout"] = connect_timeout
+        raise ConnectorError("stop here")
+
+    monkeypatch.setattr(metrics, "connect_to", fake_connect_to)
+    with pytest.raises(ConnectorError, match="stop here"):
+        compute(
+            company,
+            scope_for(company, DEV_USERS["fin.member"]),
+            "ticket_count_by_status",
+            {},
+            deadline=time.monotonic() + 2.0,
+        )
+    assert 0 < seen["timeout"] <= 2.0
 
 
 def test_a_count_the_model_saw_is_audited_even_when_the_answer_fails(ingested):

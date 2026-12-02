@@ -2,7 +2,7 @@
 
 How to connect the demo Discord server so its conversations become searchable (card M4-09).
 
-Until the real demo server exists, the demo replays a saved copy of it (step 7), so steps 1 to 5 are only needed for a live server.
+Until the real demo server exists, the demo replays a saved copy of it (step 7), so steps 1 to 6 are only needed for a live server.
 
 ## What the connector reads, and what it never reads
 
@@ -16,7 +16,14 @@ Until the real demo server exists, the demo replays a saved copy of it (step 7),
   - Each message is one line, `[2026-11-18 10:14] Omar Haddad: ...`, so long threads are split between messages. The title (`#eng-payments: ENG-412: export pain.001 v03`) goes with every piece.
 - **Edits and deletions are picked up on the next run.** Each run re-reads every listed channel, and only documents that changed are re-embedded. A thread with no new or deleted messages isn't re-read, to save requests. So an edit to an older message in a quiet thread waits until the thread changes again, or until `ingest --full`.
 
-## 1. Create the application and its bot
+## 1. Create the server
+
+1. In Discord, choose **+** (Add a Server) → **Create My Own**, and name it, for example `Capybara Labs Demo`.
+2. Open **Server Settings → Enable Community**. Discord asks for a rules channel and an updates channel; any channel will do. The demo has an announcement channel and a forum channel, and Discord only has those in Community servers.
+
+You don't need to create the channels. `populate` (step 4) creates any that are missing, by name. If you make some yourself, use the names and kinds in [The saved demo server](#the-saved-demo-server) below.
+
+## 2. Create the connector's bot
 
 1. Open the [Discord Developer Portal](https://discord.com/developers/applications) and choose **New Application**. Name it, for example `Capybara Labs`.
 2. Open **Bot**:
@@ -24,43 +31,71 @@ Until the real demo server exists, the demo replays a saved copy of it (step 7),
    - Turn **Public Bot** off, so only you can add it to servers.
    - Under **Privileged Gateway Intents**, turn on **Message Content Intent**. Without it, Discord returns every message with empty text, even over the REST API ("An app will receive empty values in the content, embeds, attachments, and components fields ... if they have not configured ... the MESSAGE_CONTENT privileged intent"). Ingestion would store conversations with no words in them.
    - Leave the other two intents (Presence, Server Members) off. They aren't needed.
+3. Put the token in your `.env` file (copied from `.env.example`), never in a source's config and never in git:
 
-## 2. Add the bot to the demo server
+   ```bash
+   DISCORD_BOT_TOKEN=<the token>
+   ```
 
-1. Open **OAuth2 → URL Generator**.
-2. Scopes: **bot**.
-3. Bot permissions: **View Channels** and **Read Message History**, nothing else. Never grant Administrator.
-4. Open the generated URL, pick the demo server and authorise. The URL has this shape, and `66560` is exactly those two permissions:
+   If it ever leaks, use **Reset Token** in the portal right away. The old token stops working at once.
+
+## 3. Add it to the server
+
+1. Copy the **Application ID** from the application's **General Information** page.
+2. Open this URL with it filled in, pick the server and authorise:
 
    ```text
    https://discord.com/oauth2/authorize?client_id=<APPLICATION_ID>&scope=bot&permissions=66560
    ```
 
-## 3. Keep the bot out of channels it shouldn't see
+   `66560` is **View Channels** and **Read Message History**, nothing else. Never grant Administrator.
 
-The allow list is what stops the connector reading a channel. Discord's own permissions are a second lock. In each channel that must never be ingested (social channels, the `access-approvals` channel M4-06 posts to), open **Edit Channel → Permissions**, add the bot's role, and deny **View Channel**.
+## 4. Fill the server with the demo conversations
 
-## 4. Copy the IDs
+Posting needs a bot that may write. Never give the connector's bot those permissions: make a second bot for this one run, then remove it.
 
-1. In Discord, open **User Settings → Advanced** and turn on **Developer Mode**.
-2. Right-click the server icon and choose **Copy Server ID**. This is the `guild_id`.
-3. Right-click each channel to ingest and choose **Copy Channel ID**.
+1. In the Developer Portal, choose **New Application** again and name it `Capybara Seeder`. On **Bot**, choose **Reset Token** and copy the token, and turn **Public Bot** off. It needs no intents.
+2. Invite it with its own Application ID:
 
-IDs are long numbers. Keep them as strings in JSON (`"1566376250572931087"`), because they're too big for some JSON readers' number type.
+   ```text
+   https://discord.com/oauth2/authorize?client_id=<SEEDER_APPLICATION_ID>&scope=bot&permissions=395673930768&integration_type=0
+   ```
 
-## 5. Store the token
+   That's Manage Channels, View Channels, Send Messages, Read Message History, Manage Webhooks, Manage Threads, Create Public Threads, Create Private Threads and Send Messages in Threads. If you made a category private, add the seeder's role to it.
+3. Copy the server ID: turn on **User Settings → Advanced → Developer Mode**, then right-click the server icon and choose **Copy Server ID**.
+4. Run populate. It asks for the seeder's token, which isn't shown or saved:
 
-Put the token in your `.env` file (copied from `.env.example`), never in a source's config and never in git:
+   ```bash
+   docker compose run --rm api python -m app.modules.sources.connectors.discord populate --guild <server ID>
+   ```
+
+   To skip the prompt, set `DISCORD_POPULATE_TOKEN` for that one command. It refuses the connector's token.
+5. Remove the seeder: **Server Settings → Integrations → Capybara Seeder → Kick**. You can delete the application in the portal too.
+
+What populate does:
+- **Channels:** it finds categories and channels by name and creates the missing ones. A channel of the wrong kind (a text channel named `eng-incidents`, which should be a forum) stops it before it changes anything.
+- **Messages:** they're posted in their original order, under each author's name (Omar Haddad, Maya Chen and so on), through a temporary webhook per channel called `Capybara demo seed`. The webhooks are deleted at the end; their messages stay. Mentions become plain `@Name` text and nobody is pinged. Attachments become small placeholder files with the original names.
+- **Threads:** the threads, the forum post and the private thread `contractor rates` are made as in the saved copy, and the Finance thread is archived at the end. If Discord refuses the private thread's message, populate prints it for you to post by hand.
+- **Dates are today's.** Discord stamps each message when it's posted and can't backdate.
+- **It only fills empty channels**, so running it twice never doubles the demo. If it stops partway, it says how far it got. Delete the channels it filled, or use a new server, and run it again.
+
+## 5. Keep the connector's bot out of channels it shouldn't see
+
+The allow list is what stops the connector reading a channel. Discord's own permissions are a second lock. In each channel that must never be ingested (`random`, and `access-approvals`, which M4-06 posts to), open **Edit Channel → Permissions**, add the connector bot's role, and deny **View Channel**.
+
+## 6. Connect the sources to the server
+
+Each department gets its own Discord source, so the department comes from the registration like every other source. The seed registers `engineering-discord` and `finance-discord` reading the saved copy (step 7). `connect` switches a source to the live server:
 
 ```bash
-DISCORD_BOT_TOKEN=<the token from step 1>
+docker compose run --rm api python -m app.modules.sources.connectors.discord connect --source engineering-discord --guild <server ID>
+docker compose run --rm api python -m app.modules.sources.connectors.discord connect --source finance-discord --guild <server ID>
+docker compose run --rm api python -m app.modules.sources.cli --all
 ```
 
-If it ever leaks, use **Reset Token** in the portal right away. The old token stops working at once.
+`connect` finds the source's channels on the server by name, keeps each one's sensitivity, and reads each once with `DISCORD_BOT_TOKEN`. A missing channel, two channels with the same name, or a missing permission stops it before anything is saved. Then it saves the live channel IDs and drops `"replay"`. Running the seed again leaves a connected source alone.
 
-## 6. Register one source per department
-
-Each department gets its own Discord source, so the department comes from the registration like every other source. The config lists the channels to read and each one's sensitivity:
+The source's config ends up like this:
 
 ```json
 {
@@ -73,11 +108,10 @@ Each department gets its own Discord source, so the department comes from the re
 }
 ```
 
-- That example is `engineering-discord` on the demo server: `#eng-general`, `#eng-payments` and the `#eng-incidents` forum. `finance-discord` lists Finance's three channels the same way.
+- That example is `engineering-discord`: `#eng-general`, `#eng-payments` and the `#eng-incidents` forum. `finance-discord` lists Finance's three channels the same way.
+- IDs are kept as strings, because they're too big for some JSON readers' number type.
 - A listed channel with no `sensitivity` gets the source's default sensitivity, else `restricted`, as with any source.
-- To change what's read, edit the list. A channel taken off the list has its documents removed on the next run.
-
-The seed command (`python -m app.modules.sources.seed`) registers `engineering-discord` and `finance-discord` for the demo, pointing at the saved copy (step 7). Their channel IDs are looked up by name in that file, so a fresh recording with the same channel names keeps working.
+- A channel taken off the list has its documents removed on the next run.
 
 ## 7. Record a copy of the server (fixtures and demo fallback)
 
@@ -86,16 +120,19 @@ A snapshot is a JSON file holding the listed channels, their threads and their m
 - **Demo fallback:** a source whose config says `"replay": "seed/discord/demo-server.json"` reads that file instead of calling Discord. The demo then works with no token and no network. Replayed runs go through exactly the same code as live ones.
 - **Tests:** `api/tests/fixtures/discord/` holds snapshots for tests, so CI never calls Discord.
 
-To go live, remove `"replay"` from the source's config and set `DISCORD_BOT_TOKEN`.
-
-To record a live server into the demo copy, run this once per source. The second run merges into the same file:
+To record the live server, run this once per connected source. The second run merges into the same file:
 
 ```bash
-python -m app.modules.sources.connectors.discord record --source engineering-discord --out seed/discord/demo-server.json
-python -m app.modules.sources.connectors.discord record --source finance-discord --out seed/discord/demo-server.json
+python -m app.modules.sources.connectors.discord record --source engineering-discord --out recording.json
+python -m app.modules.sources.connectors.discord record --source finance-discord --out recording.json
 ```
 
-Recording reads only the channels the source lists, the same way ingestion does, so channels like `#random` never end up in a recording. Check the file before committing it: it's a copy of real messages.
+- **Run it from a local virtual environment in `api/`** (see the README). The API container mounts `seed/` read-only.
+- **Record into a new file.** A recording only merges into a file from the same server, so it can't merge into the hand-written copy.
+- **Recording reads only the channels the source lists**, the same way ingestion does, so channels like `#random` never end up in a recording.
+- **Check the file before committing it:** it's a copy of real messages.
+
+To make the recording the demo copy, replace `seed/discord/demo-server.json` with it. Then update the Discord rows in `seed/INVENTORY.md`, because the document IDs (`thread:<id>`, `channel:<id>:<day>`) are the live server's now.
 
 ## The saved demo server
 
