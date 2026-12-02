@@ -65,6 +65,7 @@ from datetime import datetime
 from itertools import zip_longest
 
 from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.modules.audit.schemas import AuditEventCreate, ChunkRef
@@ -101,7 +102,8 @@ METRIC_NOTE = "Ticket counts include only the tickets you have access to."
 
 
 class ChatFailed(Exception):
-    """The model failed after retrieval. The audit event is already committed."""
+    """The model failed after retrieval. The failed chat's audit event is committed, unless the
+    database failed too (then the failure is logged as "failed chat could not be audited")."""
 
 
 def answer_question(
@@ -213,11 +215,23 @@ def answer_question(
                 if just_started:  # don't leave an empty conversation behind
                     db.delete(conversation)
                 db.commit()
-            except Exception as audit_exc:  # noqa: BLE001 - logged; the answer's error is raised
-                # Writing the record failed too (the connection dropped during the model call,
-                # say). The answer's failure is still what the caller hears about (#45 review).
-                db.rollback()
-                log.error("failed chat could not be audited", extra={"error": _error(audit_exc)})
+            except SQLAlchemyError as audit_exc:
+                # The database failed too (the connection dropped during the model call, say):
+                # the answer's failure is still what the caller hears about (#45 review). Only
+                # database errors: a bug in building the record (a validation error) surfaces as
+                # before. Logged by type and SQLSTATE, never the message, which can quote the
+                # question.
+                log.error(
+                    "failed chat could not be audited",
+                    extra={"error": _error(audit_exc), "sqlstate": _sqlstate(audit_exc)},
+                )
+                try:
+                    db.rollback()
+                except SQLAlchemyError as rollback_exc:  # a dead connection can't roll back
+                    log.warning(
+                        "rollback after a failed audit failed",
+                        extra={"error": type(rollback_exc).__name__},
+                    )
             log.warning("chat answer failed", extra={"error": type(exc).__name__})
             if isinstance(exc, LLMError):
                 raise ChatFailed from None
@@ -317,6 +331,12 @@ def _searched(
         else:
             broad |= set(target) if target is not None else set(scope.pools)
     return frozenset(named | {chunk.pool for chunk in sent}), len(broad)
+
+
+def _sqlstate(exc: SQLAlchemyError) -> str | None:
+    """The database's error code (e.g. 08006 for a dropped connection), or None."""
+    code = getattr(getattr(exc, "orig", None), "sqlstate", None)
+    return code if isinstance(code, str) else None
 
 
 def _error(exc: Exception) -> str:

@@ -16,6 +16,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select, text
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from app.modules.audit.models import AuditEvent
@@ -542,8 +543,11 @@ def test_a_broad_question_whose_model_call_failed_still_shows_where_its_chunks_c
     assert "finance" in event.departments
 
 
-class _AuditDown(Exception):
-    pass
+class _AuditDown(OperationalError):
+    """What the database raises when the connection dropped during the model call."""
+
+    def __init__(self, message: str = "connection closed") -> None:
+        super().__init__("INSERT INTO audit_events ...", {}, Exception(message))
 
 
 @pytest.mark.parametrize(
@@ -564,7 +568,7 @@ def test_when_the_failure_cannot_be_recorded_the_answers_error_is_still_raised(
     assert not isinstance(error.value, _AuditDown)
     assert error.value is failure or isinstance(error.value, pipeline.ChatFailed)
     [logged] = [r for r in caplog.records if r.getMessage() == "failed chat could not be audited"]
-    assert logged.error == "_AuditDown"  # its type only
+    assert logged.error == "_AuditDown"  # its type only, never the message
     assert "chat answer failed" in caplog.text
 
 
@@ -607,3 +611,43 @@ def test_a_record_that_failed_in_the_database_leaves_the_session_usable(company,
     with pytest.raises(pipeline.ChatFailed):
         ask(company, "eng.member", llm=_FailingAnswer(LLMUnavailable("down")))
     assert company.execute(text("SELECT 1")).scalar() == 1
+
+
+# Found in review of #52
+
+
+def test_a_rollback_that_fails_too_still_raises_the_answers_error(company, monkeypatch, caplog):
+    # A dead connection can't roll back either; that mustn't replace the answer's error.
+    def down(db, event):
+        raise _AuditDown()
+
+    def no_rollback():
+        raise _AuditDown("connection is closed")
+
+    monkeypatch.setattr(pipeline, "record", down)
+    monkeypatch.setattr(company, "rollback", no_rollback)
+    with caplog.at_level(logging.WARNING), pytest.raises(pipeline.ChatFailed):
+        ask(company, "eng.member", llm=_FailingAnswer(LLMUnavailable("down")))
+    assert "rollback after a failed audit failed" in caplog.text
+
+
+def test_a_bug_in_building_the_record_is_not_hidden_as_an_outage(company, monkeypatch):
+    # Only database errors are caught: a bug surfaces as itself, not as "try again".
+    def buggy(db, event):
+        raise ValueError("detail does not validate")
+
+    monkeypatch.setattr(pipeline, "record", buggy)
+    with pytest.raises(ValueError, match="does not validate"):
+        ask(company, "eng.member", llm=_FailingAnswer(LLMUnavailable("down")))
+
+
+def test_a_failed_record_is_logged_with_its_sqlstate_not_its_message(company, monkeypatch, caplog):
+    def aborts(db, event):
+        db.execute(text("SELECT 1 / 0"))
+
+    monkeypatch.setattr(pipeline, "record", aborts)
+    with caplog.at_level(logging.WARNING), pytest.raises(pipeline.ChatFailed):
+        ask(company, "eng.member", llm=_FailingAnswer(LLMUnavailable("down")))
+    [logged] = [r for r in caplog.records if r.getMessage() == "failed chat could not be audited"]
+    assert (logged.error, logged.sqlstate) == ("DataError", "22012")  # division_by_zero
+    assert "division" not in f"{logged.__dict__}"
