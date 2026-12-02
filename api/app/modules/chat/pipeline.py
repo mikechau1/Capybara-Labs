@@ -7,6 +7,7 @@ chooses what runs next:
 2. Plan                                  chat.planner.plan_question        (M3-03)
 3. Decide the denied pools from the plan alone, before any search          (here)
 4. Retrieve, only inside the scope       retrieval.gateway.search          (M2-07)
+   and count, if the plan names a metric  retrieval.metrics.compute         (M4-08)
 5. Answer and check the citations        chat.answering.answer_from_chunks (M3-04)
 6. Write the audit event and commit it with the request                    (M3-07)
 
@@ -24,6 +25,15 @@ Retrieval (step 4). Each sub-query is searched in the scope's pools that match i
 and source type (or the whole scope when it names neither); the gateway intersects again, so a
 pool outside the scope can never be searched. The lists are merged by rank, one from each in
 turn, without repeats, up to MAX_CHUNKS.
+
+Ticket metrics (step 4, card M4-08). The planner is given the predefined metrics and may name
+one with text parameters; `metrics.compute` checks them and counts only the tickets the user's
+scope can read. A bad metric or an unreachable ticket system drops the metric (logged) and
+keeps the searches. Each department counted becomes a source, ahead of the retrieved chunks,
+which the answer cites like any other; an answer that cites one ends with METRIC_NOTE. A
+department the metric asks about whose tickets the user can't read at all is never counted
+(no zero): it is denied, like a pool the plan names. Metric sources have no chunk or document
+ids, so the audit event records the metric in `detail` and its pools in pools_used.
 
 Status. "answered" when there were chunks to answer from; "no_access" when nothing was found
 but some suggested pools were denied (the answer says so, and `denied` lists them, so the page
@@ -43,6 +53,7 @@ pass its earlier turns as `history`.
 import logging
 import uuid
 from collections.abc import Iterable, Sequence
+from dataclasses import replace
 from datetime import datetime
 from itertools import zip_longest
 
@@ -54,10 +65,13 @@ from app.modules.audit.writer import record
 from app.modules.chat.answering import answer_from_chunks
 from app.modules.chat.planner import describe_pools, plan_question, suggested_pools
 from app.modules.chat.schemas import ChatRequest, ChatResponse, DeniedPool
-from app.modules.llm.base import LLM, LLMError, SubQuery
+from app.modules.llm.base import LLM, LLMError, Plan, SubQuery
 from app.modules.policies.scope import Scope
 from app.modules.policies.service import scope_for
+from app.modules.retrieval import metrics
 from app.modules.retrieval.gateway import RetrievedChunk, search, searchable_pools
+from app.modules.retrieval.metrics import MetricError, MetricResult
+from app.modules.sources.connectors.base import ConnectorError
 from app.modules.sources.models import Department, Source
 from app.shared.answer_text import Segment, to_markdown
 from app.shared.types import Pool, Principal, Sensitivity, SourceType
@@ -65,9 +79,12 @@ from app.shared.types import Pool, Principal, Sensitivity, SourceType
 log = logging.getLogger(__name__)
 
 MAX_CHUNKS = 8  # chunks sent to the answer step, across all sub-queries
+# Ticket counts sent with them, one per department: at most half, so searches always have room.
+MAX_METRIC_SOURCES = MAX_CHUNKS // 2
 NO_ACCESS = (
     "You don't have access to the sources that could answer this question. They are listed below."
 )
+METRIC_NOTE = "Ticket counts include only the tickets you have access to."
 
 
 class ChatFailed(Exception):
@@ -85,11 +102,18 @@ def answer_question(
 ) -> ChatResponse:
     scope = scope_for(db, principal, now)
     pools = describe_pools(*_registered_pools(db))
-    planned = plan_question(llm, request.question, pools, metrics={}, deadline=deadline)
+    planned = plan_question(
+        llm, request.question, pools, metrics=metrics.descriptions(), deadline=deadline
+    )
+    counted = _count(db, scope, planned.plan, now, deadline)
 
+    suggested = suggested_pools(planned.plan, pools)
+    if counted is not None:
+        asked = counted.params.get("department")
+        suggested |= {(d, SourceType.TICKETS) for d in [*counted.unreadable, asked] if d}
     denied = sorted(
         (department, source_type)
-        for department, source_type in suggested_pools(planned.plan, pools)
+        for department, source_type in suggested
         if not scope.allows(department, source_type, Sensitivity.INTERNAL)
     )
     targets = [_targets(scope, q) for q in planned.plan.sub_queries]
@@ -99,7 +123,11 @@ def answer_question(
         for q, target in zip(planned.plan.sub_queries, targets, strict=True)
         if target is None or target
     ]
-    chunks = _merge(found)
+    metric_sources = counted.sources() if counted is not None else []
+    chunks = metric_sources + _merge(found)[: max(0, MAX_CHUNKS - len(metric_sources))]
+    if counted is not None:
+        # The pools a count read are read whether or not the answer cites it.
+        searched |= frozenset().union(*(c.pools for c in counted.counts))
 
     event = {
         "question": request.question,
@@ -110,10 +138,16 @@ def answer_question(
             for s in (Sensitivity.INTERNAL, Sensitivity.RESTRICTED)
             if not scope.allows(d, t, s)
         ],
-        "chunks_retrieved": [_ref(c) for c in chunks],
+        "chunks_retrieved": [_ref(c) for c in chunks if c not in metric_sources],
         "departments": sorted({principal.department} | {d for d, _ in denied}),
     }
     detail = {"fell_back": planned.fell_back, "sub_queries": len(planned.plan.sub_queries)}
+    if counted is not None:
+        detail["metric"] = {
+            "name": counted.metric,
+            "params": counted.params,
+            "departments_counted": [c.department for c in counted.counts],
+        }
 
     if not chunks and denied:
         status, text, sources, cited = (
@@ -127,7 +161,7 @@ def answer_question(
             checked = answer_from_chunks(llm, request.question, chunks, [], deadline=deadline)
         except LLMError as exc:
             # Chunks already went to the model: keep a record of it, then fail the request.
-            _audit(db, principal, scope, event, [], detail | {"status": "failed"})
+            _audit(db, principal, scope, event, [], counted, detail | {"status": "failed"})
             db.commit()
             log.warning("chat answer failed", extra={"error": type(exc).__name__})
             raise ChatFailed from None
@@ -137,8 +171,10 @@ def answer_question(
             checked.sources,
             checked.cited,
         )
+        if any(c in metric_sources for c in cited):
+            text = f"{text}\n\n{to_markdown([Segment('text', METRIC_NOTE)])}"
 
-    _audit(db, principal, scope, event, cited, detail | {"status": status})
+    _audit(db, principal, scope, event, cited, counted, detail | {"status": status})
     db.commit()
     return ChatResponse(
         conversation_id=request.conversation_id or str(uuid.uuid4()),
@@ -147,6 +183,33 @@ def answer_question(
         denied=[DeniedPool(department=d, source_type=t) for d, t in denied],
         status=status,
     )
+
+
+def _count(
+    db: Session, scope: Scope, plan: Plan, now: datetime | None, deadline: float | None
+) -> MetricResult | None:
+    """The plan's metric, counted over the user's scope, or None (no metric, or dropped). At
+    most MAX_METRIC_SOURCES departments are kept (in name order); the rest are dropped, and
+    logged, so the counts can't crowd the searches out."""
+    if plan.metric is None:
+        return None
+    try:
+        counted = metrics.compute(
+            db, scope, plan.metric, plan.metric_params, now=now, deadline=deadline
+        )
+    except MetricError as exc:  # fixed text, never a parameter value
+        log.warning("metric dropped", extra={"reason": str(exc)})
+        return None
+    except ConnectorError as exc:  # safe to show by contract (card M4-07)
+        log.warning("metric dropped: the ticket system can't be read", extra={"reason": str(exc)})
+        return None
+    if len(counted.counts) > MAX_METRIC_SOURCES:
+        log.warning(
+            "metric cut to the first departments",
+            extra={"departments": len(counted.counts), "kept": MAX_METRIC_SOURCES},
+        )
+        counted = replace(counted, counts=counted.counts[:MAX_METRIC_SOURCES])
+    return counted
 
 
 def _registered_pools(db: Session) -> tuple[dict[str, str], list[tuple[str, SourceType]]]:
@@ -199,10 +262,16 @@ def _audit(
     scope: Scope,
     event: dict,
     cited: Iterable[RetrievedChunk],
+    counted: MetricResult | None,
     detail: dict,
 ) -> None:
     cited = list(cited)
-    used = sorted({c.pool for c in cited}, key=_pool_order)
+    counts = {c.chunk_id for c in counted.sources()} if counted is not None else set()
+    used_pools: set[Pool] = set()
+    for chunk in cited:
+        # A count covers every level it counted; its own pool is only the highest of them.
+        used_pools |= counted.pools_for(chunk) if chunk.chunk_id in counts else {chunk.pool}
+    used = sorted(used_pools, key=_pool_order)
     record(
         db,
         AuditEventCreate.by(
@@ -210,7 +279,7 @@ def _audit(
             "chat",
             **event,
             pools_used=used,
-            chunks_cited=[_ref(c) for c in cited],
+            chunks_cited=[_ref(c) for c in cited if c.chunk_id not in counts],
             grant_ids=sorted(scope.grants_for(used)),
             detail=detail,
         ),
