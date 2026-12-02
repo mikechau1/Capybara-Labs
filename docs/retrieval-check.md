@@ -50,7 +50,7 @@ Denials not shown: engineering/docs for export-job-time-finance and blocking-pay
 1. **Sonnet names the department far more often, but picks source types too narrowly.**
    - salary-budget-other-owner now shows "no access to Finance docs".
    - On the worked example, Engineering's member asking "What's blocking the Q4 vendor payments?" is now told they have no access to Finance's Discord and tickets.
-   - But 9 of the 25 questions searched no docs at all (from their audit events). For the 3 ticket questions that is right. The other 6 need a document: bank-rejects-files, key-rotated, bank-change-fraud and bank-change-fraud-member, and both sides of the worked example. All 6 searched only Discord and tickets.
+   - But 9 of the 25 questions searched no docs at all (from their audit events). For the 3 ticket questions that is right. So is bank-change-fraud-member: Finance's member may not read the fraud document, so the question expects none. The other 5 need a document: bank-rejects-files, key-rotated, bank-change-fraud, and both sides of the worked example. All 5 searched only Discord and tickets.
    - So the document was missed, and the docs pool was never denied either: 2 of the 3 denials not shown.
    - The third, export-job-time-finance, searched Finance's own pools and didn't name Engineering, whose job it is.
 2. **So the next change belongs in the planner's rules (card M3-03), not the model:**
