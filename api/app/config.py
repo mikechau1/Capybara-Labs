@@ -19,12 +19,21 @@ class Settings(BaseSettings):
     oidc_jwks_url: str = ""  # where the API fetches Keycloak's signing keys
     database_url: str = ""  # the API's limited login
     migration_database_url: str = ""  # the owner, for Alembic only (required there)
+    # Where people open the app; notifications link to its pages (card M4-06).
+    ui_base_url: str = "http://localhost:8501"
     llm_provider: Literal["stub"] = "stub"  # card M3-02 adds the real provider
     # "local" runs all-MiniLM-L6-v2 on the CPU; "fake" is a deterministic stand-in (card M2-03).
     embedder: Literal["local", "fake"] = "local"
     # Per request to the provider. One question makes two calls, each retried once (card M3-01).
     # At most 14: the worst case is 4 x timeout + 1 s, which must stay under the UI's 60 s.
     llm_timeout_seconds: float = Field(default=8.0, gt=0, le=14, allow_inf_nan=False)
+    # Discord connector (card M4-09). The token is a password: only ever from the environment,
+    # never stored in a source's config. Sources that replay a saved copy don't need it.
+    discord_bot_token: str = Field(default="", repr=False)
+    discord_api_base: str = "https://discord.com/api/v10"
+    # The mock ticketing system's database (card M4-07), as a login that can only read it. Holds
+    # a password, so only ever from the environment, never stored in a source's config.
+    tickets_database_url: str = Field(default="", repr=False)
 
     @field_validator("log_level", mode="before")
     @classmethod

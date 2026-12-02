@@ -116,7 +116,9 @@ class Grant(GrantRules):
 class AccessRequestCreate(BaseModel):
     department: DepartmentId
     source_type: SourceType
-    justification: str
+    # Why the requester needs it, for the owner to read (card M4-04). The table allows 1 to 1000
+    # characters; blank or padded text is refused, like user ids.
+    justification: Annotated[NonBlank, StringConstraints(max_length=1000)]
 
 
 class AccessRequestDecision(BaseModel):
@@ -126,7 +128,7 @@ class AccessRequestDecision(BaseModel):
     # an approval into a GrantCreate (card M4-04) can't fail on a naive time; that GrantCreate
     # still applies the 5-minute margin.
     expires_at: AwareDatetime | None = None
-    note: str | None = None
+    note: Annotated[str, StringConstraints(max_length=1000)] | None = None
 
 
 class AccessRequest(AccessRequestCreate):

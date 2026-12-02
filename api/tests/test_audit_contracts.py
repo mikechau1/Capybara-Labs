@@ -12,6 +12,7 @@ from datetime import UTC, datetime
 import pytest
 from alembic import command
 from alembic.config import Config
+from alembic.script import ScriptDirectory
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 from sqlalchemy import Engine, create_engine, select, text
@@ -503,7 +504,8 @@ def test_printed_upgrade_sql_runs_on_an_empty_database(scratch_engine):  # noqa:
     with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
         raw = conn.connection.driver_connection  # no placeholder parsing, as with psql
         raw.execute(sql)
-        assert conn.scalar(text("SELECT version_num FROM alembic_version")) == "0004"
+        head = ScriptDirectory.from_config(config).get_current_head()
+        assert conn.scalar(text("SELECT version_num FROM alembic_version")) == head
         conn.execute(
             text(
                 "INSERT INTO audit_events (type, user_id, user_department, user_role)"
