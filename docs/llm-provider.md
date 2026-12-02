@@ -59,6 +59,31 @@ The model gets no tools and none of the machine's setup:
 - **No `--bare`:** it refuses plan logins.
 - **Logs:** errors carry fixed text and no chained exception, so stderr or a reply can't reach
   the logs. Each call logs its model, duration and token counts only.
+- **Earlier turns of a conversation** go to the CLI as one JSON array before the current
+  message, and the system prompt says they are data. A stored answer can quote a document;
+  as JSON it can't start a line that poses as a new message or a sources block.
+
+## Errors and retries
+
+| What happens | Error | Retried? |
+|---|---|---|
+| Timeout, CLI crash, 408, 429, 5xx | `LLMUnavailable` | Once, by `RetryingLLM` |
+| The CLI can't fit the reply to the schema (`error_max_structured_output_retries`), or the reply has the wrong shape | `LLMBadOutput` | No; the planner falls back to a plain search |
+| Any other 4xx: an expired login (401, 403) or a bad `LLM_MODEL` (400, 404) | `LLMError` | No; logged as "refused: check the login and LLM_MODEL" |
+
+The CLI would also retry 429 and 5xx on its own (10 times by default). The adapter sets
+`CLAUDE_CODE_MAX_RETRIES=0`, so `RetryingLLM`'s one retry is the only one.
+
+## Several questions at once
+
+- **With the machine's own login,** every run writes your Claude Code state (`~/.claude.json`),
+  and runs at the same time can corrupt it. So the calls of one API process take turns: a
+  question waits for the one before it, and gives up (`LLMUnavailable`) if its time runs out
+  while waiting. Run one API process (the default) on a login.
+- **With a credential,** each run has its own empty home folder, so calls run side by side.
+
+Text to and from the CLI is UTF-8 whatever the machine's locale, so a question in Japanese
+works on Windows too.
 
 ## Setting it up
 
