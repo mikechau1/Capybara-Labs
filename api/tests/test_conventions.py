@@ -8,8 +8,13 @@ from fastapi.testclient import TestClient
 
 from app.config import Settings, get_settings
 from app.main import create_app
-from app.shared.errors import ApiError
+from app.modules.auth.dependencies import CurrentUser
+from app.shared.errors import ApiError, not_implemented
 from app.shared.logs import REQUEST_ID_HEADER, JsonFormatter, _request_id
+
+# The card a test-only stub names. The real stubs turn into real endpoints as their cards are
+# built, so the 501 conventions are checked on a stub that never does.
+STUB_CARD = "XX-00"
 
 
 @pytest.fixture
@@ -17,6 +22,11 @@ def test_client() -> TestClient:
     """The real app plus routes that fail on purpose."""
     app = create_app()
     app.dependency_overrides[get_settings] = lambda: Settings(environment="test", auth_mode="dev")
+
+    @app.get("/test/stub")
+    def stub(user: CurrentUser) -> None:
+        # Like every stub endpoint: a login first, then 501 naming the card.
+        raise not_implemented(STUB_CARD)
 
     @app.get("/test/crash")
     def crash() -> None:
@@ -87,10 +97,9 @@ def test_errors_are_logged_with_their_status(client, caplog):
     assert record.status == 401
 
 
-def test_stub_endpoints_are_not_logged_as_errors(client, caplog):
+def test_stub_endpoints_are_not_logged_as_errors(test_client, caplog):
     caplog.set_level(logging.INFO)
-    # 501 until M4-04
-    client.get("/api/v1/access-requests/mine", headers={"X-Dev-User": "eng.owner"})
+    test_client.get("/test/stub", headers={"X-Dev-User": "eng.owner"})
 
     [record] = _request_records(caplog)
     assert record.status == 501
@@ -125,10 +134,10 @@ def test_log_level_setting_accepts_lowercase():
 # Error shape
 
 
-def test_stub_endpoint_error_shape(client):
-    response = client.get("/api/v1/access-requests/mine", headers={"X-Dev-User": "eng.owner"})
+def test_stub_endpoint_error_shape(test_client):
+    response = test_client.get("/test/stub", headers={"X-Dev-User": "eng.owner"})
     body = assert_error_shape(response, 501, "not_implemented")
-    assert "M4-04" in body["detail"]
+    assert STUB_CARD in body["detail"]
 
 
 def test_auth_error_shape(client):

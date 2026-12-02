@@ -48,6 +48,7 @@ from app.shared.types import Sensitivity, SourceType
 def _chunk(n: int, text: str | None = None, **fields) -> RetrievedChunk:
     values = {
         "chunk_id": f"c{n}",
+        "document_id": f"d{n}",
         "text": text or f"Fact number {n} from the finance tickets.",
         "document_title": f"Doc {n}",
         "department": "finance",

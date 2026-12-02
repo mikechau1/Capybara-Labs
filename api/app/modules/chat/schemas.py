@@ -3,14 +3,24 @@
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, field_validator
 
+from app.shared.answer_text import visible
 from app.shared.types import SourceType
+
+MAX_QUESTION_CHARS = 4000  # the planner's limit too (chat.planner.MAX_QUESTION_CHARS)
 
 
 class ChatRequest(BaseModel):
-    question: str
+    question: str = Field(max_length=MAX_QUESTION_CHARS)
     conversation_id: str | None = None  # None starts a new conversation
+
+    @field_validator("question")
+    @classmethod
+    def _has_visible_text(cls, question: str) -> str:
+        if not visible(question):
+            raise ValueError("the question is empty")
+        return question
 
 
 class Source(BaseModel):
