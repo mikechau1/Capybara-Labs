@@ -14,7 +14,10 @@ Rules:
   changes (a grant revoked, given or expired), every open conversation with the old fingerprint
   is closed: hidden from the list, not returned, and not continued. Asking in it again starts a
   new conversation, whose id the response carries. Closing happens whenever conversations are
-  listed, opened or continued, before anything is read.
+  listed, opened or continued, before anything is read. Before a question it is committed at
+  once, so its row locks aren't held through the model calls.
+- Two questions at once in one conversation (two tabs) both keep their turns: positions come
+  from bumping `message_count` in the database, which makes the second wait for the first.
 - Earlier turns are sent to the model only within the same conversation, at most
   MAX_HISTORY_MESSAGES of them, newest kept.
 - Nothing is cached: every question is planned, searched and answered again.
@@ -46,8 +49,13 @@ TITLE_CHARS = 200
 def open_conversation(
     db: Session, principal: Principal, scope: Scope, conversation_id: str | None, question: str
 ) -> models.Conversation:
-    """The conversation to continue, or a new one. 404 for an ID that isn't the caller's."""
-    close_stale(db, principal, scope)
+    """The conversation to continue, or a new one. 404 for an ID that isn't the caller's.
+
+    If that closed any conversation, the closing is committed here: the model calls come next,
+    and the closed rows would stay locked through them, so the sidebar's list (which closes the
+    same rows) would wait for the whole answer."""
+    if close_stale(db, principal, scope):
+        db.commit()
     if conversation_id is not None:
         row = _own(db, principal, conversation_id)
         if row is None:
@@ -76,8 +84,22 @@ def earlier_turns(db: Session, conversation: models.Conversation) -> list[Turn]:
 def add_turn(
     db: Session, conversation: models.Conversation, question: str, response: ChatResponse
 ) -> None:
-    """Stores the question and the answer shown, as the next two messages. Not committed."""
-    start = conversation.message_count
+    """Stores the question and the answer shown, as the next two messages. Not committed.
+
+    The positions come from bumping the count in the database, not from the count read when the
+    conversation was opened: the UPDATE locks the row until the commit, so a second question in
+    the same conversation waits here and then takes the next two positions. The caller commits
+    straight after."""
+    # Also bumps updated_at (the set_updated_at trigger), which orders the list.
+    count = db.execute(
+        update(models.Conversation)
+        .where(models.Conversation.id == conversation.id)
+        .values(message_count=models.Conversation.message_count + 2)
+        .returning(models.Conversation.message_count)
+        .execution_options(synchronize_session=False)
+    ).scalar_one()
+    db.expire(conversation, ["message_count", "updated_at"])
+    start = count - 2
     db.add_all(
         [
             models.Message(
@@ -93,8 +115,6 @@ def add_turn(
             ),
         ]
     )
-    # Also bumps updated_at (the set_updated_at trigger), which orders the list.
-    conversation.message_count = start + 2
     db.flush()
 
 
@@ -144,9 +164,10 @@ def get_open(
     )
 
 
-def close_stale(db: Session, principal: Principal, scope: Scope) -> None:
-    """Closes the caller's open conversations that started under a different scope."""
-    db.execute(
+def close_stale(db: Session, principal: Principal, scope: Scope) -> int:
+    """Closes the caller's open conversations that started under a different scope; returns
+    how many it closed."""
+    result = db.execute(
         update(models.Conversation)
         .where(
             models.Conversation.user_id == principal.user_id,
@@ -156,6 +177,7 @@ def close_stale(db: Session, principal: Principal, scope: Scope) -> None:
         .values(closed_at=func.now())
         .execution_options(synchronize_session="fetch")
     )
+    return result.rowcount
 
 
 def _own(db: Session, principal: Principal, conversation_id: str) -> models.Conversation | None:

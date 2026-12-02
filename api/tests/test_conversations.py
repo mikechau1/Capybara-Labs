@@ -4,21 +4,26 @@ Reuses M3-05's demo company (tests/test_chat_pipeline.py): Engineering and Finan
 sensitivity, each chunk tagged with its pool.
 """
 
+import threading
+from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import select, update
+from sqlalchemy import Engine, select, text, update
 from sqlalchemy.orm import Session
 
+from app.modules.audit.models import AuditEvent
 from app.modules.auth.dev_users import DEV_USERS
 from app.modules.chat import conversations, models, pipeline
 from app.modules.chat.router import get_chat_llm
-from app.modules.chat.schemas import ChatRequest
+from app.modules.chat.schemas import ChatRequest, ChatResponse
 from app.modules.llm import RetryingLLM
+from app.modules.llm.base import LLMUnavailable
 from app.modules.llm.stub import StubLLM
 from app.modules.policies import models as policy_models
-from app.shared.types import Sensitivity, SourceType
+from app.modules.policies.scope import Scope
+from app.shared.types import Pool, Sensitivity, SourceType
 from tests import factories as make
 from tests.conftest import as_user
 from tests.test_chat_pipeline import BOTH, build_company
@@ -221,31 +226,143 @@ def test_conversations_need_a_login(api):
 
 
 def test_the_list_holds_my_open_conversations_most_recent_first(company, api):
-    older = api.post(CHAT, json={"question": "first"}, headers=as_user("eng.member")).json()
-    company.execute(
-        update(models.Conversation)
-        .where(models.Conversation.id == older["conversation_id"])
-        .values(title="first, a while ago")
-    )  # bumps updated_at; then make it older than the next one
-    company.execute(
-        update(models.Conversation)
-        .where(models.Conversation.id == older["conversation_id"])
-        .values(created_at=datetime.now(UTC) - timedelta(days=1))
-    )
+    asked = [
+        api.post(CHAT, json={"question": q}, headers=as_user("eng.member")).json()
+        for q in ("a", "b", "c")
+    ]
+    # One test transaction gives all three the same now(), so their times are set here (the
+    # set_updated_at trigger keeps an updated_at the UPDATE sets itself). Used last: b, c, a,
+    # which is neither the order they were made in nor its reverse.
+    now = datetime.now(UTC)
+    for reply, days_ago in zip(asked, (3, 1, 2), strict=True):
+        company.execute(
+            update(models.Conversation)
+            .where(models.Conversation.id == reply["conversation_id"])
+            .values(updated_at=now - timedelta(days=days_ago))
+        )
     company.commit()
-    newer = api.post(CHAT, json={"question": "second"}, headers=as_user("eng.member")).json()
     listed = api.get(CONVERSATIONS, headers=as_user("eng.member")).json()
-    assert {c["id"] for c in listed} == {older["conversation_id"], newer["conversation_id"]}
-    assert all(c["title"] for c in listed)
+    assert [c["title"] for c in listed] == ["b", "c", "a"]
+    assert [c["id"] for c in listed] == [asked[i]["conversation_id"] for i in (1, 2, 0)]
+
+
+class NoAnswer(StubLLM):
+    def answer(self, *args, **kwargs):
+        raise LLMUnavailable("down")
+
+
+def _failed_events(db: Session) -> list[dict]:
+    events = db.scalars(select(AuditEvent).where(AuditEvent.type == "chat")).all()
+    return [e.detail for e in events if e.detail.get("status") == "failed"]
 
 
 def test_a_failed_answer_leaves_no_empty_conversation(company):
-    class NoAnswer(StubLLM):
-        def answer(self, *args, **kwargs):
-            from app.modules.llm.base import LLMUnavailable
-
-            raise LLMUnavailable("down")
-
     with pytest.raises(pipeline.ChatFailed):
         ask(company, "eng.member", stub=NoAnswer())
     assert company.scalars(select(models.Conversation)).all() == []
+    # The event can't name a conversation that no longer exists (#35 review).
+    [failed] = _failed_events(company)
+    assert "conversation_id" not in failed
+
+
+def test_a_failed_follow_up_still_names_its_conversation(company):
+    first = ask(company, "eng.member")
+    with pytest.raises(pipeline.ChatFailed):
+        ask(company, "eng.member", conversation_id=first.conversation_id, stub=NoAnswer())
+    [failed] = _failed_events(company)
+    assert failed["conversation_id"] == first.conversation_id
+    assert company.get(models.Conversation, first.conversation_id).message_count == 2
+
+
+# Two requests at once (#35 review). These use real connections that commit for real, like
+# tests/test_concurrency.py, so the fixture removes their rows afterwards.
+
+RACER = DEV_USERS["eng.member"].model_copy(update={"user_id": "race-conversations"})
+BEFORE = Scope(pools=frozenset())
+AFTER = Scope(
+    pools=frozenset(
+        {Pool(department="finance", source_type=SourceType.DOCS, sensitivity=Sensitivity.PUBLIC)}
+    )
+)
+
+
+@pytest.fixture
+def racer(db_engine: Engine) -> Iterator[Engine]:
+    try:
+        yield db_engine
+    finally:
+        with db_engine.begin() as c:
+            mine = "SELECT id FROM conversations WHERE user_id = :u"
+            c.execute(
+                text(f"DELETE FROM messages WHERE conversation_id IN ({mine})"),
+                {"u": "race-conversations"},
+            )
+            c.execute(
+                text("DELETE FROM conversations WHERE user_id = :u"), {"u": "race-conversations"}
+            )
+
+
+def _reply(answer: str) -> ChatResponse:
+    return ChatResponse(
+        conversation_id="-", answer=answer, sources=[], denied=[], status="answered"
+    )
+
+
+def test_two_questions_at_once_in_one_conversation_both_keep_their_turns(racer):
+    with Session(racer) as s:
+        started = conversations.open_conversation(s, RACER, BEFORE, None, "q1")
+        conversations.add_turn(s, started, "q1", _reply("a1"))
+        s.commit()
+        key = str(started.id)
+    # Two tabs ask in the same conversation: both read it (two messages) before either adds.
+    first, second = Session(racer), Session(racer)
+    one = conversations.open_conversation(first, RACER, BEFORE, key, "q2")
+    two = conversations.open_conversation(second, RACER, BEFORE, key, "q3")
+    conversations.add_turn(first, one, "q2", _reply("a2"))  # not committed yet
+    failures: list[Exception] = []
+
+    def ask_in_the_other_tab() -> None:
+        try:
+            conversations.add_turn(second, two, "q3", _reply("a3"))
+            second.commit()
+        except Exception as exc:  # noqa: BLE001 - reported below
+            failures.append(exc)
+
+    other = threading.Thread(target=ask_in_the_other_tab)
+    other.start()
+    other.join(0.5)  # let it reach the database and wait there
+    first.commit()
+    other.join(10)
+    first.close()
+    second.close()
+
+    assert failures == []
+    with Session(racer) as s:
+        stored = s.execute(
+            select(models.Message.position, models.Message.text)
+            .where(models.Message.conversation_id == key)
+            .order_by(models.Message.position)
+        ).all()
+        assert [p for p, _ in stored] == [0, 1, 2, 3, 4, 5]
+        assert [t for _, t in stored] == ["q1", "a1", "q2", "a2", "q3", "a3"]
+        assert s.get(models.Conversation, key).message_count == 6
+
+
+def test_closing_old_conversations_holds_no_lock_while_the_model_works(racer):
+    with Session(racer) as s:
+        conversations.open_conversation(s, RACER, BEFORE, None, "before the grant")
+        s.commit()
+    # A question after the user's scope changed closes the old conversation, then calls the
+    # model, with its transaction open until the answer is stored...
+    asking = Session(racer)
+    conversations.open_conversation(asking, RACER, AFTER, None, "after the grant")
+    try:
+        # ...meanwhile the sidebar lists conversations, which closes the same rows. It must not
+        # wait for the answer (up to ~20 s with a real model).
+        with Session(racer) as listing:
+            listing.execute(text("SET LOCAL lock_timeout = '500ms'"))
+            assert conversations.list_open(listing, RACER, AFTER) == []
+            listing.commit()
+    finally:
+        asking.rollback()
+        asking.close()

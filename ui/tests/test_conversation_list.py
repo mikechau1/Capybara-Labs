@@ -1,8 +1,9 @@
 """Card M3-06: opening a stored conversation from the chat sidebar (fake API)."""
 
+import pytest
 from streamlit.testing.v1 import AppTest
 
-from components.conversation_list import CLOSED, to_turns
+from components.conversation_list import CLOSED, RESTARTED, to_turns
 from core import api_client
 from core.api_client import ApiError
 
@@ -35,17 +36,39 @@ STORED = {
 
 
 class FakeApi:
-    def __init__(self, missing=False):
+    def __init__(self, missing=False, error=None, replies=()):
         self.missing = missing
+        self.error = error
+        self.replies = list(replies)
+        self.asked: list[dict] = []
 
     def __call__(self, method, path, **kwargs):
         if path == "/conversations":
             return [{k: STORED[k] for k in ("id", "title", "updated_at")}]
         if path == "/conversations/c1":
+            if self.error is not None:
+                raise self.error
             if self.missing:
                 raise ApiError(404, "No conversation with that ID.")
             return STORED
+        if (method, path) == ("POST", "/chat"):
+            self.asked.append(kwargs["json"])
+            return self.replies.pop(0)
         raise ApiError(501, "Not implemented yet.")
+
+
+def _answer(conversation_id: str, text: str) -> dict:
+    return {
+        "conversation_id": conversation_id,
+        "answer": text,
+        "sources": [],
+        "denied": [],
+        "status": "answered",
+    }
+
+
+def _shown(at: AppTest) -> str:
+    return " ".join(e.value for e in [*at.markdown, *at.text])
 
 
 def _page(me: dict) -> None:
@@ -83,3 +106,51 @@ def test_a_conversation_closed_meanwhile_starts_afresh(monkeypatch):
     assert not at.exception
     assert at.session_state["conversation_id"] is None
     assert CLOSED in " ".join(c.value for c in at.sidebar.caption)
+
+
+# After the user's access changed (#35 review)
+
+
+def test_an_answer_in_a_new_conversation_clears_the_old_answers(monkeypatch):
+    # Asked in c1 after a grant was revoked: the API closed c1 and answered in c2. c1's answers
+    # may come from the revoked access, so they leave the page.
+    api = FakeApi(replies=[_answer("c2", "Asked again\\.")])
+    monkeypatch.setattr(api_client, "_request", api)
+    at = AppTest.from_function(_page, kwargs={"me": ME}).run()
+    at.sidebar.button(key="conv-c1").click().run()
+    assert "Nightly at 02:00 UTC" in _shown(at)
+    at.chat_input[0].set_value("And on weekends?").run()
+    assert not at.exception
+    assert api.asked == [{"question": "And on weekends?", "conversation_id": "c1"}]
+    assert at.session_state["conversation_id"] == "c2"
+    assert "Nightly at 02:00 UTC" not in _shown(at) and "Asked again" in _shown(at)
+    assert RESTARTED in " ".join(c.value for c in at.sidebar.caption)
+
+
+def test_an_answer_in_the_same_conversation_keeps_the_earlier_ones(monkeypatch):
+    monkeypatch.setattr(api_client, "_request", FakeApi(replies=[_answer("c1", "Weekends too\\.")]))
+    at = AppTest.from_function(_page, kwargs={"me": ME}).run()
+    at.sidebar.button(key="conv-c1").click().run()
+    at.chat_input[0].set_value("And on weekends?").run()
+    assert not at.exception
+    assert "Nightly at 02:00 UTC" in _shown(at) and "Weekends too" in _shown(at)
+    assert RESTARTED not in " ".join(c.value for c in at.sidebar.caption)
+
+
+@pytest.mark.parametrize(
+    "error", [ApiError(503, "The service is busy."), ApiError(0, "Can't reach the API.")]
+)
+def test_failing_to_open_another_conversation_keeps_this_one(monkeypatch, error):
+    # Only a 404 means "closed". A brief outage must not wipe the chat on screen (#35 review).
+    monkeypatch.setattr(api_client, "_request", FakeApi(error=error))
+    at = AppTest.from_function(_page, kwargs={"me": ME})
+    at.session_state["conversation_id"] = "c0"
+    at.session_state["chat_turns"] = [
+        {"question": "Earlier?", "response": _answer("c0", "Still here\\.")}
+    ]
+    at.run()
+    at.sidebar.button(key="conv-c1").click().run()
+    assert not at.exception
+    assert at.session_state["conversation_id"] == "c0"
+    assert "Still here" in _shown(at)
+    assert error.detail in " ".join(c.value for c in at.sidebar.caption)

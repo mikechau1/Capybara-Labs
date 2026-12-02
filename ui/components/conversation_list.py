@@ -4,6 +4,10 @@ M3-08 (this component's look).
 Selecting a conversation loads its messages (GET /conversations/{id}) into the chat, so asking
 next continues it. A conversation can vanish between listing and opening: the API closes it when
 the user's access changed (card M3-06), and then answers 404; the chat says so and starts afresh.
+Any other error leaves the chat on screen as it was.
+
+Asking in a closed conversation gets an answer in a new one (the API starts it). Then the old
+answers leave the page (`answered_in`): they may come from access the user no longer has.
 """
 
 import streamlit as st
@@ -11,6 +15,10 @@ import streamlit as st
 from core import api_client
 
 CLOSED = "That conversation was closed because your access changed. Ask again to start a new one."
+RESTARTED = (
+    "Your access changed, so that question started a new conversation. The answers from before "
+    "were cleared."
+)
 
 
 def render_conversation_list() -> str | None:
@@ -37,14 +45,28 @@ def _load(conversation_id: str) -> None:
     try:
         conversation = api_client.get(f"/conversations/{conversation_id}")
     except api_client.ApiError as err:
-        st.session_state["conversation_id"] = None
-        st.session_state["chat_turns"] = []
-        st.session_state["conversation_notice"] = CLOSED if err.status_code == 404 else err.detail
+        if err.status_code == 404:  # closed (or never the user's): start afresh
+            st.session_state["conversation_id"] = None
+            st.session_state["chat_turns"] = []
+            st.session_state["conversation_notice"] = CLOSED
+        else:  # the API or the network failed: keep the conversation on screen
+            st.session_state["conversation_notice"] = err.detail
         st.rerun()
         return
     st.session_state["conversation_id"] = conversation["id"]
     st.session_state["chat_turns"] = to_turns(conversation)
     st.rerun()
+
+
+def answered_in(sent_id: str | None, response: dict) -> list[dict]:
+    """The chat's turns, to add `response` to. An answer in another conversation than the one
+    asked in means the API closed that one and started anew: its answers are cleared, and the
+    sidebar says why."""
+    if sent_id is not None and response["conversation_id"] != sent_id:
+        st.session_state["chat_turns"] = []
+        st.session_state["conversation_notice"] = RESTARTED
+    st.session_state["conversation_id"] = response["conversation_id"]
+    return st.session_state.setdefault("chat_turns", [])
 
 
 def to_turns(conversation: dict) -> list[dict]:

@@ -180,8 +180,12 @@ def answer_question(
             checked = answer_from_chunks(llm, request.question, chunks, history, deadline=deadline)
         except LLMError as exc:
             # Chunks already went to the model: keep a record of it, then fail the request.
-            _audit(db, principal, scope, event, [], counted, detail | {"status": "failed"})
-            if conversation.message_count == 0:  # just started: don't leave an empty one behind
+            failed = detail | {"status": "failed"}
+            just_started = conversation.message_count == 0
+            if just_started:  # deleted below, so the event can't point at it
+                del failed["conversation_id"]
+            _audit(db, principal, scope, event, [], counted, failed)
+            if just_started:  # don't leave an empty conversation behind
                 db.delete(conversation)
             db.commit()
             log.warning("chat answer failed", extra={"error": type(exc).__name__})
