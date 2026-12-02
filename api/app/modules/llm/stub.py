@@ -16,6 +16,7 @@ is enough for the seeded demo company. It is not a language model: "financial" d
 
 import copy
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -61,6 +62,7 @@ class StubLLM:
         metrics: dict[str, str],
         *,
         deadline: float | None = None,
+        earlier: Sequence[str] = (),
     ) -> Plan:
         """One sub-query per department the question names and source type it names there.
         "Finance tickets?" -> finance/tickets; "finance docs and tickets" -> one query each;
@@ -69,9 +71,14 @@ class StubLLM:
         department that has none of the named types is left out, never searched over types
         the question didn't name; if that leaves no query at all, LLMBadOutput (the planner,
         M3-03, then falls back). At most three queries: further ones are dropped. Never picks a
-        metric."""
+        metric. `earlier` questions are recorded but not used: the stub plans the question's
+        own words, and working out what a follow-up refers to is the real model's job."""
         self._record(
-            "plan", question=question, pool_descriptions=pool_descriptions, metrics=metrics
+            "plan",
+            question=question,
+            pool_descriptions=pool_descriptions,
+            metrics=metrics,
+            **({"earlier": list(earlier)} if earlier else {}),
         )
         if not question.strip():
             # What a real provider's reply would become: nothing to search for.

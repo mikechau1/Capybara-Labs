@@ -23,6 +23,12 @@ Rules:
 - Earlier turns are sent to the model only within the same conversation, at most
   MAX_HISTORY_MESSAGES of them, newest kept.
 - Nothing is cached: every question is planned, searched and answered again.
+
+Known and accepted (#35 review): a conversation closes when the user's scope changes, not when
+one document's sensitivity does. If a document they read is raised from internal to restricted,
+their earlier answers quoting it stay visible and go to the model as history. They were allowed
+to read it when they asked, and nothing new reaches them: new questions search only what the
+scope allows now.
 """
 
 import uuid
@@ -133,6 +139,7 @@ def add_turn(
                 text=response.answer,
                 sources=[s.model_dump(mode="json") for s in response.sources],
                 denied=[d.model_dump(mode="json") for d in response.denied],
+                status=response.status,
             ),
         ]
     )
@@ -180,6 +187,7 @@ def get_open(
                 text=m.text,
                 sources=[Source.model_validate(s) for s in m.sources],
                 denied=[DeniedPool.model_validate(d) for d in m.denied],
+                status=m.status,
             )
             for m in messages
         ],

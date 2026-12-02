@@ -25,6 +25,11 @@ or `LLM_PROVIDER=stub` (the default) to go back to the stub. Nothing else change
 
   Every call is well under `LLM_TIMEOUT_SECONDS=8`. So the M3-01 time budget (33 s worst case,
   under the UI's 60 s) holds even with the most capable model. `LLM_MODEL` picks another one.
+- **A model per step.** Planning only routes the question, so it can use a cheaper model and
+  less thinking than answering, which has to cite its sources. `LLM_PLAN_MODEL` and
+  `LLM_ANSWER_MODEL` override `LLM_MODEL` for one step; `LLM_PLAN_EFFORT` and
+  `LLM_ANSWER_EFFORT` (`low`, `medium`, `high`, `xhigh`, `max`) are passed as `--effort`. Empty
+  means `LLM_MODEL` and the CLI's own effort. Each call's log line names its model and effort.
 
 ## Two ways to log in
 
@@ -52,13 +57,14 @@ The model gets no tools and none of the machine's setup:
 - **Working folder:** each call runs in an empty temporary folder, so no project CLAUDE.md or
   memory applies.
 - **Environment:** the CLI gets `PATH`, the variables it needs to find the login (home folder
-  and locale; see `_LOGIN_ENV`) and the credential if one is set. `DATABASE_URL` and every other
-  API secret stay in the API process.
+  and locale; see `_LOGIN_ENV`), the network and certificate settings in `PASSED_THROUGH` (see
+  "Proxies and certificates"; a proxy URL can hold its own password) and the credential if one
+  is set. `DATABASE_URL` and every other API secret stay in the API process.
 - **No secrets on the command line:** the question and document text go on stdin, so `ps`
   never shows them.
 - **No `--bare`:** it refuses plan logins.
 - **Logs:** errors carry fixed text and no chained exception, so stderr or a reply can't reach
-  the logs. Each call logs its model, duration and token counts only.
+  the logs. Each call logs its model, effort, duration and token counts only.
 - **Earlier turns of a conversation** go to the CLI as one JSON array before the current
   message, and the system prompt says they are data. A stored answer can quote a document;
   as JSON it can't start a line that poses as a new message or a sources block.
@@ -69,7 +75,7 @@ The model gets no tools and none of the machine's setup:
 |---|---|---|
 | Timeout, CLI crash, 408, 429, 5xx | `LLMUnavailable` | Once, by `RetryingLLM` |
 | The CLI can't fit the reply to the schema (`error_max_structured_output_retries`), or the reply has the wrong shape | `LLMBadOutput` | No; the planner falls back to a plain search |
-| Any other 4xx: an expired login (401, 403) or a bad `LLM_MODEL` (400, 404), and a CLI that isn't logged in | `LLMError` | No; logged as "refused: check the login and LLM_MODEL" |
+| Any other 4xx: an expired login (401, 403) or a bad `LLM_MODEL` (400, 404). Also an error with no status whose text is about the login ("Not logged in", "Invalid API key", an expired OAuth token, "Unauthorized") | `LLMError` | No; logged as "refused: check the login and LLM_MODEL" |
 | The `claude` command is missing, or is a `.cmd`/`.bat` shim (on Windows, cmd.exe would cut the multi-line prompt) | `LLMError` | No; logged with what to fix. The API still starts, and each question fails with "can't answer right now" |
 
 The CLI would also retry 429 and 5xx on its own (10 times by default). The adapter sets
@@ -93,9 +99,20 @@ works on Windows too.
 `SYSTEMROOT` on Windows. Logins that rely on Claude Code's own settings files (an `apiKeyHelper`,
 Bedrock or Vertex) aren't supported: `--setting-sources ""` keeps those files out.
 
-**Not handled yet (Windows):** a timeout kills `claude`, but a helper process the npm shim
-started can keep the pipes open, so the call can outlast its timeout. Point
-`CLAUDE_CODE_COMMAND` at `claude.exe`, which also avoids the `.cmd` shim above.
+A working folder that can't be deleted after a call (a helper process the CLI left behind is
+still writing in it, or holds it open on Windows) is left in the system's temporary folder; the
+call's own result or error stands.
+
+**Not handled yet (Windows):**
+- A timeout kills `claude`, but a helper process the npm shim started can keep the pipes open,
+  so the call can outlast its timeout. Point `CLAUDE_CODE_COMMAND` at `claude.exe`, which also
+  avoids the `.cmd` shim above.
+- `TEMP`, `TMP`, `COMSPEC`, `PATHEXT` and `CLAUDE_CODE_GIT_BASH_PATH` don't reach the CLI. Node
+  and Claude Code use them on Windows, so a CLI that finds Git Bash through that variable exits
+  at startup.
+- With a credential, Node takes the home folder from `USERPROFILE`, which isn't the throwaway
+  folder there (only `HOME` and `CLAUDE_CONFIG_DIR` are). Setting `USERPROFILE`, `APPDATA` and
+  `LOCALAPPDATA` to it as well would close that.
 
 ## Setting it up
 

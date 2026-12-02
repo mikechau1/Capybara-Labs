@@ -67,6 +67,10 @@ class Message(Base):
     __table_args__ = (
         CheckConstraint("role IN ('user', 'assistant')", name="known_role"),
         CheckConstraint("position >= 0", name="position_not_negative"),
+        CheckConstraint(
+            "status IN ('answered', 'no_access', 'nothing_found')", name="known_status"
+        ),
+        CheckConstraint("role = 'assistant' OR status IS NULL", name="status_only_on_answers"),
         UniqueConstraint("conversation_id", "position", name="uq_messages_conversation_position"),
     )
 
@@ -85,4 +89,8 @@ class Message(Base):
     denied: Mapped[list[Any]] = mapped_column(
         JSONB, default=list, server_default=sql("'[]'::jsonb")
     )
+    # An assistant turn: its ChatResponse.status, so a reopened answer shows the same notice
+    # ("None of the places that could answer this are open to you"). NULL on questions, and on
+    # answers stored before migration 0009, which the page shows as "answered", as it did then.
+    status: Mapped[str | None] = mapped_column(String(20))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

@@ -3,6 +3,7 @@
 import pytest
 from streamlit.testing.v1 import AppTest
 
+from components.answer import STATUS_MESSAGES
 from components.conversation_list import CLOSED, RESTARTED, to_turns
 from core import api_client
 from core.api_client import ApiError
@@ -100,6 +101,44 @@ def test_stored_messages_become_the_chat_pages_turns():
     assert turn["response"]["conversation_id"] == "c1"
 
 
+def _stored_with(status: str | None) -> dict:
+    question, answer = STORED["messages"]
+    if status is not None:
+        answer = {**answer, "status": status}
+    return {**STORED, "messages": [question, answer]}
+
+
+@pytest.mark.parametrize("status", ["answered", "no_access", "nothing_found"])
+def test_a_reopened_answer_keeps_its_status(status):
+    [turn] = to_turns(_stored_with(status))
+    assert turn["response"]["status"] == status
+
+
+def test_an_answer_stored_before_statuses_were_kept_shows_as_answered():
+    """Answers stored before migration 0009 have no status (null): shown as before."""
+    [turn] = to_turns(_stored_with(None))
+    assert turn["response"]["status"] == "answered"
+    stored = _stored_with(None)
+    stored["messages"][1] = {**stored["messages"][1], "status": None}
+    [turn] = to_turns(stored)
+    assert turn["response"]["status"] == "answered"
+
+
+def test_a_reopened_no_access_answer_says_so_again(monkeypatch):
+    fake = FakeApi()
+
+    def api(method, path, **kwargs):
+        if path == "/conversations/c1":
+            return _stored_with("no_access")
+        return fake(method, path, **kwargs)
+
+    monkeypatch.setattr(api_client, "_request", api)
+    at = AppTest.from_function(_page, kwargs={"me": ME}).run()
+    at.sidebar.button(key="conv-c1").click().run()
+    assert not at.exception
+    assert [e.value for e in at.info] == [STATUS_MESSAGES["no_access"]]
+
+
 def test_selecting_a_conversation_shows_its_messages(monkeypatch):
     monkeypatch.setattr(api_client, "_request", FakeApi())
     at = AppTest.from_function(_page, kwargs={"me": ME}).run()
@@ -183,3 +222,18 @@ def test_a_conversation_that_leaves_the_list_takes_its_answers_off_the_page(monk
     assert at.session_state["conversation_id"] is None
     assert "Nightly at 02:00 UTC" not in _shown(at)
     assert CLOSED in " ".join(c.value for c in at.sidebar.caption)
+
+
+def test_new_conversation_clears_the_page_at_once(monkeypatch):
+    # #35 review: chat.py had already read the old turns when the button changed the state,
+    # so they stayed on the page until the next click.
+    monkeypatch.setattr(api_client, "_request", FakeApi())
+    at = AppTest.from_function(_page, kwargs={"me": ME}).run()
+    at.sidebar.button(key="conv-c1").click().run()
+    assert "Nightly at 02:00 UTC" in _shown(at)
+
+    [new] = [b for b in at.sidebar.button if b.label == "New conversation"]
+    new.click().run()
+    assert not at.exception
+    assert at.session_state["conversation_id"] is None
+    assert "Nightly at 02:00 UTC" not in _shown(at)

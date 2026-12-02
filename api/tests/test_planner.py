@@ -593,6 +593,9 @@ def test_plan_prompt_takes_no_chunks():
         "question",
         "pool_descriptions",
         "metrics",
+        # The employee's own earlier questions (card M3-06), never answers or chunks:
+        # tests/test_conversations.py checks the pipeline sends only those.
+        "earlier",
     ]
 
 

@@ -38,7 +38,7 @@ it alone. What an adapter sends for `answer` is built by `llm/prompts.py` (`answ
 
 import math
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from typing import Any, Literal, Protocol
 
 from pydantic import BaseModel, Field, ValidationError
@@ -264,9 +264,14 @@ class LLM(Protocol):
         metrics: dict[str, str],
         *,
         deadline: float | None = None,
+        earlier: Sequence[str] = (),
     ) -> Plan:
         """`pool_descriptions` maps every pool name ("finance/tickets") to its fixed
-        description. `metrics` maps metric names to descriptions (empty until card M4-08)."""
+        description. `metrics` maps metric names to descriptions (empty until card M4-08).
+        `earlier`: the conversation's earlier questions, oldest first (card M3-06), only to
+        understand a question that can't stand alone ("and for engineering?"). The planner
+        passes it only when there are some, so an LLM that predates it still plans single
+        questions."""
         ...
 
     def answer(

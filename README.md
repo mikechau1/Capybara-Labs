@@ -3,6 +3,7 @@
 CMPE 272 project: a chatbot that answers questions from company data across departments, while each department controls who can read its data.
 
 - Design: [docs/architecture.md](docs/architecture.md)
+- Demo script: [docs/demo.md](docs/demo.md)
 - How we work: [CONTRIBUTING.md](CONTRIBUTING.md)
 - Tasks: [project board](https://github.com/users/mikechau1/projects/2)
 
@@ -95,6 +96,20 @@ docker compose run --rm api python -m app.modules.sources.seed
 docker compose run --rm api python -m app.modules.sources.cli --all
 ```
 
+To return the demo to its starting state first (card M5-04), run the reset before those two
+commands:
+
+```bash
+rm -f seed/docs/engineering/public/engineering-offsite.md   # the demo's scene 4 file, if left over
+docker compose run --rm --build migrate python -m app.modules.sources.reset --drop capybara
+```
+
+It drops the app's database and creates it again, empty, at the latest migration:
+conversations, grants, access requests and the audit log all go. Grants and audit events can't
+be deleted row by row, by design. It runs only as the database owner, which only the `migrate`
+service has, and only when `--drop` names the database. The ticketing database and Keycloak
+are left alone. See [docs/demo.md](docs/demo.md).
+
 - Ingestion reads every registered source and fills the search tables. The seed docs come from `seed/docs/`, which Compose mounts into the API container.
 - The demo's Discord sources replay a saved copy of the demo server (`seed/discord/`), so no bot token is needed. To connect a live server, see [docs/discord-setup.md](docs/discord-setup.md).
 - The tickets sources read a mock ticketing system, a database of its own that the `db` service creates from `seed/tickets/` on a new volume. On an older volume, add it once with `docker compose up -d db`, then `docker compose exec db sh /docker-entrypoint-initdb.d/02-ticketing.sh`. See [seed/tickets/README.md](seed/tickets/README.md).
@@ -131,12 +146,14 @@ ruff check . && ruff format --check .
 | `main.py`, `config.py` | App factory, settings | M1-03 |
 | `shared/types.py` | Roles, sensitivity, pools, the user type | shared |
 | `shared/embeddings.py` | Text to vectors | M2-03 |
+| `shared/readiness.py` | `GET /ready`: database and Keycloak ([docs/operations.md](docs/operations.md)) | M5-03 |
 | `modules/auth/` | Token validation, demo users, `/me` | M1-05, M1-06 |
 | `modules/policies/scope.py` | Who may read which pools | M2-02 |
 | `modules/policies/router.py` | Grants API; access requests API | M4-01; M4-04 |
 | `modules/sources/connectors/` | `docs.py`, `tickets.py`, `discord.py` | M2-05, M4-07, M4-09 |
 | `modules/sources/pipeline.py`, `chunking.py`, `cli.py` | Ingestion pipeline, chunking and command | M2-04 |
 | `modules/sources/router.py` | Sources list, Sync now | M4-10 |
+| `modules/sources/reset.py` | Returns the demo to its starting state | M5-04 |
 | `modules/retrieval/gateway.py` | The only reader of chunks | M2-07 |
 | `modules/llm/` | Model interface, stub, provider adapter | M3-01, M3-02 |
 | `modules/llm/prompts.py` | What the model is sent to plan and to answer | M3-03, M3-04 |
@@ -144,6 +161,7 @@ ruff check . && ruff format --check .
 | `modules/chat/answering.py` | Answer step: checks every citation | M3-04 |
 | `modules/chat/pipeline.py` | The fixed question pipeline | M3-03, M3-05 |
 | `modules/chat/router.py` | `/chat`, conversations | M3-05, M3-06 |
+| `modules/chat/rate_limit.py` | Questions per user per minute | M5-03 |
 | `modules/audit/` | Audit writer; audit API | M3-07; M4-03 |
 | `modules/notify/` | Discord webhook to department owners | M4-06 |
 | `*/models.py` | Database tables (after M1-04) | M2-01 and the module's cards |
@@ -196,8 +214,10 @@ Pages each role sees (hiding is a convenience; the API enforces permissions):
 | `docker-compose.yml` | Local stack | M1-02 |
 | `infra/keycloak/` | Realm export | M1-05 |
 | `seed/` | Mock company data and the canary inventory | M2-06, M4-07, M4-09 |
+| `docs/demo.md`, `docs/demo/` | The demo script, and the file its Sync now scene adds | M5-04 |
 | `eval/` | Golden questions and the retrieval check, run by hand ([docs/retrieval-check.md](docs/retrieval-check.md)) | M5-01 |
-| `.github/workflows/ci.yml` | Lint, dependency scan and tests on every pull request | M1-08, M1-09 |
+| `.github/workflows/ci.yml` | Lint, dependency scan, secrets scan and tests on every pull request | M1-08, M1-09, M5-03 |
+| `.gitleaks.toml` | The secrets scan's allowlist ([docs/operations.md](docs/operations.md)) | M5-03 |
 | `.github/workflows/dependency-scan.yml` | Daily scan of Python packages and Docker images | M1-09 |
 
 ## Demo users (dev mode)

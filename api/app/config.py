@@ -25,6 +25,13 @@ class Settings(BaseSettings):
     # headless Claude Code (card M3-02, docs/llm-provider.md).
     llm_provider: Literal["stub", "claude_code"] = "stub"
     llm_model: str = "claude-opus-5-5"  # the model claude_code asks for
+    # Optional, per step: planning is a small routing task, answering has to cite well, so a
+    # cheaper or faster model can do one of them. Empty means llm_model. The effort (how much
+    # the model thinks) is the CLI's own default when empty.
+    llm_plan_model: str = ""
+    llm_answer_model: str = ""
+    llm_plan_effort: Literal["", "low", "medium", "high", "xhigh", "max"] = ""
+    llm_answer_effort: Literal["", "low", "medium", "high", "xhigh", "max"] = ""
     claude_code_command: str = "claude"  # the Claude Code CLI, a name on PATH or a full path
     # Optional: without either, claude_code uses the machine's own Claude Code login. Set one
     # where there is no login (Docker, CI). The token (from `claude setup-token`) uses a Claude
@@ -36,6 +43,8 @@ class Settings(BaseSettings):
     # Per request to the provider. One question makes two calls, each retried once (card M3-01).
     # At most 14: the worst case is 4 x timeout + 1 s, which must stay under the UI's 60 s.
     llm_timeout_seconds: float = Field(default=8.0, gt=0, le=14, allow_inf_nan=False)
+    # Questions each user may ask per minute (card M5-03, chat/rate_limit.py); 0 turns it off.
+    chat_rate_limit_per_minute: int = Field(default=10, ge=0)
     # Discord connector (card M4-09). The token is a password: only ever from the environment,
     # never stored in a source's config. Sources that replay a saved copy don't need it.
     discord_bot_token: str = Field(default="", repr=False)

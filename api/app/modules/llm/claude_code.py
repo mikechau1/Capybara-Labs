@@ -14,8 +14,12 @@ Each call starts one `claude -p` process:
   CLAUDE.md. Checked on 2026-12-01 with a marker line in ~/.claude/CLAUDE.md: with the flag the
   model never saw it; without it, it did.
 - An empty temporary folder is the working directory, so no project CLAUDE.md or memory either.
-- The child's environment is only PATH, what the login needs (see `_LOGIN_ENV`) and the
+- The child's environment is only PATH, what the login needs (see `_LOGIN_ENV`), the network
+  and certificate settings in `PASSED_THROUGH` (a proxy URL can hold its own password) and the
   credential, if any. DATABASE_URL and every other API secret stay in the API process.
+- Each step can have its own model and effort (LLM_PLAN_MODEL, LLM_ANSWER_MODEL,
+  LLM_PLAN_EFFORT, LLM_ANSWER_EFFORT; empty means LLM_MODEL and the CLI's default effort), so a
+  cheaper model can plan while a stronger one answers.
 
 Two ways to log in:
 - The machine's own Claude Code login (the default: no credential set). Everyone on the team
@@ -33,15 +37,16 @@ Errors follow `llm/base.py`:
 - A reply in the wrong shape raises LLMBadOutput, including the CLI giving up on --json-schema.
   Not retried; the planner then falls back to a plain search.
 - Any other 4xx (a bad LLM_MODEL, an expired login) raises plain LLMError: not retried, and
-  logged as refused.
+  logged as refused. So does an error with no API status whose text is about the login
+  (`_LOGIN_PROBLEM`): the CLI reports a missing or broken login that way.
 Messages are fixed text, with no chained exception, so no model output or stderr reaches logs.
 
 With the machine's own login, the calls of one API process take turns (`_LOGIN_LOCK`): each run
 writes the developer's Claude Code state, and two at once can corrupt it.
 
-Each call logs its model, duration and token counts, never any content (card M3-02 "per-question
-token use": one question makes a plan call and an answer call; the chat endpoint, M3-05, can sum
-them per request).
+Each call logs its model, effort, duration and token counts, never any content (card M3-02
+"per-question token use": one question makes a plan call and an answer call; the chat endpoint,
+M3-05, can sum them per request).
 
 Another CLI provider (for example Codex) would reuse `run_headless` and write its own adapter
 next to this one.
@@ -50,12 +55,13 @@ next to this one.
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 from pydantic import SecretStr
@@ -97,9 +103,15 @@ _LOGIN_ENV = (
 _WRONG_SHAPE = frozenset({"error_max_structured_output_retries"})
 # 4xx statuses worth one retry: a request timeout and a rate limit.
 _RETRYABLE_4XX = frozenset({408, 429})
-# How the CLI's result starts when the machine's Claude Code isn't logged in (checked with
-# 2.1.334): an error with no API status, which is refused like a 401, not retried.
-_NO_LOGIN = "Not logged in"
+# An error with no API status whose text is about the login is refused like a 401, not retried.
+# "Not logged in · Please run /login" is what 2.1.334 says with no login (checked); the rest are
+# other wordings of a missing, expired or wrong login that a later CLI may use (#31 review).
+# Narrow on purpose: a "token limit" or "prompt is too long" error is not about the login.
+_LOGIN_PROBLEM = re.compile(
+    r"not logged in|/login\b|\blog ?in\b|\bapi key\b|\boauth token\b|"
+    r"\btoken (?:has )?expired\b|\bexpired token\b|\bunauthori[sz]ed\b|\bauthenticat",
+    re.IGNORECASE,
+)
 
 
 # Passed through in both modes, if set: network and certificate settings (behind a company
@@ -140,11 +152,16 @@ def run_headless(
 
     `isolated`: the folder is also HOME and CLAUDE_CONFIG_DIR (a credential is passed in `env`).
     Otherwise the login variables in `_LOGIN_ENV` are passed through, so the CLI uses the
-    machine's own login. Either way the child gets PATH, those, and `env`, nothing else.
+    machine's own login. Either way the child gets PATH, those, what is set of PASSED_THROUGH,
+    and `env`, nothing else.
     Raises LLMUnavailable if the command can't start or doesn't finish within `timeout`; the
     process is killed then. A non-zero exit is returned, not raised: the caller decides.
+
+    A folder that can't be deleted afterwards is left behind, not raised (#31 review): a helper
+    process the CLI left running can still be writing in it, or (on Windows) hold it open. Raised,
+    that OSError would skip the retry and the planner's fallback and end the request as a 500.
     """
-    with tempfile.TemporaryDirectory(prefix="capybara-llm-") as folder:
+    with tempfile.TemporaryDirectory(prefix="capybara-llm-", ignore_cleanup_errors=True) as folder:
         if isolated:
             home = {"HOME": folder, "CLAUDE_CONFIG_DIR": folder}
         else:
@@ -213,7 +230,11 @@ class ClaudeCodeLLM:
         # raising here was a bare 500 on every question. A call fails as a model error instead.
         self.command = shutil.which(settings.claude_code_command)
         self._command_problem = _command_problem(self.command)
-        self.model = settings.llm_model
+        self.models = {
+            "plan": settings.llm_plan_model.strip() or settings.llm_model,
+            "answer": settings.llm_answer_model.strip() or settings.llm_model,
+        }
+        self.efforts = {"plan": settings.llm_plan_effort, "answer": settings.llm_answer_effort}
         self.timeout_seconds = settings.llm_timeout_seconds
         self._clock = clock
         # No credential: the machine's own Claude Code login (the usual case).
@@ -232,9 +253,10 @@ class ClaudeCodeLLM:
         metrics: dict[str, str],
         *,
         deadline: float | None = None,
+        earlier: Sequence[str] = (),
     ) -> Plan:
         reply = self._call(
-            "plan", plan_prompt(question, pool_descriptions, metrics), Plan, deadline
+            "plan", plan_prompt(question, pool_descriptions, metrics, earlier), Plan, deadline
         )
         return parse_plan(reply, pool_descriptions)
 
@@ -259,14 +281,18 @@ class ClaudeCodeLLM:
             raise LLMUnavailable("no time left for the model call")
         return min(self.timeout_seconds, left)
 
-    def _argv(self, prompt: Prompt, shape: type[Plan] | type[DraftAnswer]) -> list[str]:
+    def _argv(
+        self, operation: str, prompt: Prompt, shape: type[Plan] | type[DraftAnswer]
+    ) -> list[str]:
+        effort = self.efforts[operation]
         return [
             self.command,
             "--print",
             "--output-format",
             "json",
             "--model",
-            self.model,
+            self.models[operation],
+            *(["--effort", effort] if effort else []),
             "--tools",
             "",
             "--strict-mcp-config",
@@ -295,7 +321,7 @@ class ClaudeCodeLLM:
         timeout = self._timeout(deadline)
         if self._credential:
             started = self._clock()
-            done = self._run(prompt, shape, timeout)
+            done = self._run(operation, prompt, shape, timeout)
         else:
             waiting = time.monotonic()
             if not _LOGIN_LOCK.acquire(timeout=timeout):
@@ -309,16 +335,20 @@ class ClaudeCodeLLM:
                     if timeout <= 0:
                         raise LLMUnavailable("no time left for the model call")
                 started = self._clock()
-                done = self._run(prompt, shape, timeout)
+                done = self._run(operation, prompt, shape, timeout)
             finally:
                 _LOGIN_LOCK.release()
         return self._reply(operation, done, started)
 
     def _run(
-        self, prompt: Prompt, shape: type[Plan] | type[DraftAnswer], timeout: float
+        self,
+        operation: str,
+        prompt: Prompt,
+        shape: type[Plan] | type[DraftAnswer],
+        timeout: float,
     ) -> subprocess.CompletedProcess[str]:
         return run_headless(
-            self._argv(prompt, shape),
+            self._argv(operation, prompt, shape),
             render_messages(prompt),
             {
                 **self._credential,
@@ -334,6 +364,7 @@ class ClaudeCodeLLM:
     def _reply(
         self, operation: str, done: subprocess.CompletedProcess[str], started: float
     ) -> str | dict[str, Any]:
+        model = {"model": self.models[operation], "effort": self.efforts[operation] or None}
         try:
             envelope = json.loads(done.stdout)
         except ValueError:
@@ -341,13 +372,11 @@ class ClaudeCodeLLM:
         if not isinstance(envelope, dict):
             # No reply at all: the CLI failed before asking the model. stderr may quote the
             # prompt, so it is never logged or raised.
-            log.warning(
-                "LLM %s failed", operation, extra={"model": self.model, "exit": done.returncode}
-            )
+            log.warning("LLM %s failed", operation, extra={**model, "exit": done.returncode})
             raise LLMUnavailable("the model command failed")
         status = envelope.get("api_error_status")
         status = status if isinstance(status, int) else None
-        failure = {"model": self.model, "exit": done.returncode, "api_error_status": status}
+        failure = {**model, "exit": done.returncode, "api_error_status": status}
         if envelope.get("subtype") in _WRONG_SHAPE:
             # The CLI gave up fitting the reply to --json-schema: a reply in the wrong shape.
             # Not retried; the planner falls back to a plain search (llm/base.py).
@@ -355,7 +384,9 @@ class ClaudeCodeLLM:
             raise LLMBadOutput("the model's reply was not in the expected shape")
         if done.returncode != 0 or envelope.get("is_error") or envelope.get("subtype") != "success":
             result = envelope.get("result")
-            logged_out = status is None and isinstance(result, str) and result.startswith(_NO_LOGIN)
+            logged_out = (
+                status is None and isinstance(result, str) and bool(_LOGIN_PROBLEM.search(result))
+            )
             if logged_out or (
                 status is not None and 400 <= status < 500 and status not in _RETRYABLE_4XX
             ):
@@ -372,7 +403,7 @@ class ClaudeCodeLLM:
             "LLM %s",
             operation,
             extra={
-                "model": self.model,
+                **model,
                 "duration_ms": round((self._clock() - started) * 1000),
                 **{key: usage.get(key) for key in _USAGE_KEYS if isinstance(usage.get(key), int)},
             },

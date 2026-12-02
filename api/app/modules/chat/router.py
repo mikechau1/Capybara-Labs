@@ -1,4 +1,6 @@
+import math
 import time
+from functools import lru_cache
 from typing import Annotated
 
 from fastapi import APIRouter, Depends
@@ -7,6 +9,7 @@ from app.config import Settings, get_settings
 from app.db import DbSession
 from app.modules.auth.dependencies import CurrentUser
 from app.modules.chat import conversations, pipeline
+from app.modules.chat.rate_limit import RateLimiter
 from app.modules.chat.schemas import ChatRequest, ChatResponse, Conversation, ConversationSummary
 from app.modules.llm import LLM, get_llm
 from app.modules.policies.service import scope_for
@@ -27,6 +30,16 @@ def get_chat_llm(settings: Annotated[Settings, Depends(get_settings)]) -> LLM:
     return get_llm(settings)
 
 
+@lru_cache
+def _limiter(per_minute: int) -> RateLimiter:
+    return RateLimiter(per_minute)
+
+
+def get_rate_limiter(settings: Annotated[Settings, Depends(get_settings)]) -> RateLimiter:
+    """This process's limit on questions per user (card M5-03). Tests override it."""
+    return _limiter(settings.chat_rate_limit_per_minute)
+
+
 # A plain `def`, not `async def`: the model calls block (see app/modules/llm/__init__.py).
 @router.post("/chat", response_model=ChatResponse)
 def chat(
@@ -34,7 +47,17 @@ def chat(
     user: CurrentUser,
     db: DbSession,
     llm: Annotated[LLM, Depends(get_chat_llm)],
+    limiter: Annotated[RateLimiter, Depends(get_rate_limiter)],
 ) -> ChatResponse:
+    wait = limiter.wait_for(user.user_id)
+    if wait is not None:  # before anything is planned or searched: no model call is spent
+        seconds = max(1, math.ceil(wait))
+        raise ApiError(
+            429,
+            f"You're asking questions faster than the limit allows. Try again in {seconds} "
+            "seconds.",
+            headers={"Retry-After": str(seconds)},
+        )
     deadline = time.monotonic() + CHAT_DEADLINE_SECONDS
     try:
         return pipeline.answer_question(db, llm, user, body, deadline=deadline)
