@@ -15,6 +15,7 @@ department list yet, so the form takes a department id (or "any") as text, and t
 an unknown one with a clear message.
 """
 
+import re
 from datetime import UTC, date, datetime, time, timedelta
 
 import streamlit as st
@@ -27,6 +28,23 @@ ROLE_WORDS = {"member": "Members", "manager": "Managers", "owner": "Owners"}
 LEVELS = {"internal": "internal", "restricted": "restricted"}
 SOURCE_WORDS = {"docs": "docs", "tickets": "tickets", "discord": "Discord messages"}
 DEFAULT_DAYS = 30
+# What the grants API accepts (api/app/modules/policies/schemas.py), checked here first so a
+# mistake is explained before anything is sent.
+DEPARTMENT_ID = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+MAX_DEPARTMENT_ID = 50
+MAX_USER_ID = 255
+EXPIRY_MARGIN = timedelta(minutes=5)  # an end closer than this is refused
+MAX_LIFETIME = timedelta(days=3650)  # and so is one further away than this
+END_OF_DAY = time(23, 59, 59)  # a chosen day ends at 23:59:59 UTC
+# The form's labels for the API's field names, to say which field a 422 is about.
+FIELD_LABELS = {
+    "grantee_department": "Department",
+    "grantee_user_id": "User ID",
+    "grantee_min_role": "From which role up",
+    "source_type": "Which data",
+    "max_sensitivity": "Up to which label",
+    "expires_at": "Until",
+}
 
 
 def describe_grant(grant: dict, owning_department: str) -> str:
@@ -49,6 +67,19 @@ def describe_grant(grant: dict, owning_department: str) -> str:
     expires = grant.get("expires_at")
     until = f", until {_day(expires)}" if expires else ", with no end date"
     return f"{who} can read {what} labelled {level} or below{until}."
+
+
+def earliest_day(now: datetime) -> date:
+    """The first day whose end (23:59:59 UTC) the API accepts: at least EXPIRY_MARGIN away.
+    The UTC date, not the server's local one, since that is when the day ends."""
+    today = now.astimezone(UTC).date()
+    return today if _end_of(today) >= now + EXPIRY_MARGIN else today + timedelta(days=1)
+
+
+def latest_day(now: datetime) -> date:
+    """The last day whose end is within MAX_LIFETIME of `now`."""
+    last = (now + MAX_LIFETIME).astimezone(UTC).date()
+    return last if _end_of(last) <= now + MAX_LIFETIME else last - timedelta(days=1)
 
 
 def grant_status(grant: dict, now: datetime | None = None) -> str:
@@ -114,12 +145,14 @@ def _create_form(department: str) -> None:
         body: dict = {}
         if kind == "One person":
             body["grantee_user_id"] = st.text_input("User ID", key="grant_user").strip()
+            problem = _user_id_problem(body["grantee_user_id"])
         else:
             body["grantee_department"] = (
                 st.text_input("Department ID, or any", value="any", key="grant_department")
                 .strip()
                 .lower()
             )
+            problem = _department_problem(body["grantee_department"])
             body["grantee_min_role"] = st.selectbox(
                 "From which role up",
                 list(ROLE_WORDS),
@@ -143,22 +176,27 @@ def _create_form(department: str) -> None:
         if restricted:
             st.caption("A restricted grant must end.")
         if not forever:
+            now = _now()
+            first, last = earliest_day(now), latest_day(now)
             day = st.date_input(
                 "Until (end of that day, UTC)",
-                value=date.today() + timedelta(days=DEFAULT_DAYS),
-                min_value=date.today(),
+                value=min(first + timedelta(days=DEFAULT_DAYS), last),
+                min_value=first,
+                max_value=last,
                 key="grant_until",
             )
-            body["expires_at"] = datetime.combine(day, time(23, 59, 59), tzinfo=UTC).isoformat()
-        st.info(describe_grant(body, department), icon=":material/visibility:")
+            body["expires_at"] = _end_of(day).isoformat()
+        # Until the form describes a grant the API would accept, say what's missing instead of
+        # a sentence about some other grant (an empty user ID would read as everyone's).
+        st.info(problem or describe_grant(body, department), icon=":material/visibility:")
         if st.button("Create grant", type="primary", key="grant_create"):
-            if kind == "One person" and not body["grantee_user_id"]:
-                st.error("Enter the user ID of the person to grant access to.")
+            if problem:
+                st.error(problem)
                 return
             try:
                 api_client.post("/grants", json=body)
             except api_client.ApiError as err:
-                show_api_error(err)
+                _show_refusal(err)
             else:
                 st.session_state["policies_flash"] = (
                     "Grant created. It applies from the next question."
@@ -183,7 +221,7 @@ def _revoke_row(grant: dict) -> None:
         try:
             api_client.post(f"/grants/{grant_id}/revoke")
         except api_client.ApiError as err:
-            show_api_error(err)
+            _show_refusal(err)
         else:
             st.session_state["policies_flash"] = (
                 "Grant revoked. It stops applying from the next question."
@@ -192,6 +230,45 @@ def _revoke_row(grant: dict) -> None:
     if no.button("Cancel", key=f"revoke_no_{grant_id}"):
         st.session_state.pop("revoke_pending", None)
         st.rerun()
+
+
+def _user_id_problem(user_id: str) -> str | None:
+    if not user_id:
+        return "Enter the user ID of the person to grant access to."
+    if len(user_id) > MAX_USER_ID:
+        return f"A user ID has at most {MAX_USER_ID} characters."
+    return None
+
+
+def _department_problem(department: str) -> str | None:
+    if department == "any":
+        return None
+    if DEPARTMENT_ID.fullmatch(department) and len(department) <= MAX_DEPARTMENT_ID:
+        return None
+    return "Enter a department ID such as finance (lowercase letters, digits and -), or any."
+
+
+def _show_refusal(err: api_client.ApiError) -> None:
+    """Why the API refused a create or a revoke, in its own words. A 422 also says which field
+    and why; a 403 gives the API's reason (e.g. "You can only revoke grants your own department
+    owns."), not the generic "permission to view" wording."""
+    if err.not_built_yet or err.status_code in (0, 401):
+        show_api_error(err)  # unreachable, not built yet, logged out: the usual message
+        return
+    st.error(err.detail)
+    for reason in err.errors:
+        field = str(reason["loc"][-1]) if reason["loc"] else ""
+        label = FIELD_LABELS.get(field, field)
+        message = reason["msg"].removeprefix("Value error, ")
+        st.text(f"{label}: {message}" if label else message)  # plain text: never markdown
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _end_of(day: date) -> datetime:
+    return datetime.combine(day, END_OF_DAY, tzinfo=UTC)
 
 
 def _parse(value: str | None) -> datetime | None:
