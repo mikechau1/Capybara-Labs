@@ -73,5 +73,9 @@ docker run --rm -v "$PWD:/repo:ro" -w /repo zricethezav/gitleaks:v8.30.1 dir . -
 ## Dependency pins
 
 Every dependency in `api/pyproject.toml` and `ui/pyproject.toml` is pinned to an exact version,
-and `api/requirements-lock.txt` pins the API's full tree (a test checks it). The UI has no lock
-file yet, so the packages its pinned dependencies pull in can change between installs.
+and each image installs a lock file of its full tree, exactly as listed (`--no-deps`), then
+runs `pip check`:
+- `api/requirements-lock.txt`, checked by `api/tests/test_embeddings.py`;
+- `ui/requirements-lock.txt`, checked by `ui/tests/test_lock.py`.
+
+Each lock's header says how to remake it after a `pyproject.toml` change.
