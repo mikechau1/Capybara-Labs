@@ -55,7 +55,9 @@ def _grant_count(db: Session) -> int:
 
 
 def _events(db: Session) -> list[audit_models.AuditEvent]:
-    return list(db.scalars(select(audit_models.AuditEvent)))
+    """In the order they were recorded. Without ORDER BY, Postgres may return rows in any order."""
+    event = audit_models.AuditEvent
+    return list(db.scalars(select(event).order_by(event.at, event.id)))
 
 
 def _request_ends(db: Session) -> None:
@@ -383,7 +385,8 @@ def test_the_apis_limited_database_role_can_do_all_of_it(api: TestClient, db: Se
 
     assert db.scalar(text("SELECT current_user")) == "capybara_app"
     assert (created.status_code, revoked.status_code, listed.status_code) == (201, 200, 200)
-    assert [e.type for e in _events(db)] == ["grant_created", "grant_revoked"]
+    # Both events, in any order: they share one timestamp and the query has no ORDER BY.
+    assert sorted(e.type for e in _events(db)) == ["grant_created", "grant_revoked"]
 
 
 def test_two_revokes_at_once_give_one_success_and_one_conflict(db_engine: Engine, monkeypatch):

@@ -5,15 +5,22 @@ Layout and region owners:
     left        messages and question box    this file + components/answer.py   M3-08
     left        denial notice per answer     components/denial_notice.py        M3-08, M4-05
     right       sources for latest answer    components/sources_panel.py        M3-08
+
+The latest answer's citations link to the sources panel. Earlier answers list their own
+sources under them, so a number never points at another answer's sources. Questions are shown
+with `st.text`, as typed: no markdown.
+
+When an answer fails (the API's 503 when the model is unreachable, card M3-05), the error is
+shown with the question, to ask again; st.chat_input always clears its box.
 """
 
 import streamlit as st
 
 from components.answer import render_answer
 from components.common import dev_label, show_api_error
-from components.conversation_list import render_conversation_list
+from components.conversation_list import answered_in, render_conversation_list
 from components.denial_notice import render_denial_notice
-from components.sources_panel import render_sources_panel
+from components.sources_panel import render_source, render_sources_panel
 from core import api_client
 
 
@@ -30,11 +37,17 @@ def render() -> None:
     # ---- REGION: messages and question box ----
     with messages_col:
         for i, turn in enumerate(turns):
+            latest = i == len(turns) - 1
+            reply = turn["response"]
             with st.chat_message("user"):
-                st.write(turn["question"])
+                st.text(turn["question"])
             with st.chat_message("assistant"):
-                render_answer(turn["response"])
-                render_denial_notice(turn["response"]["denied"], turn["question"], f"turn{i}")
+                render_answer(reply, link=latest)
+                if not latest and reply["sources"]:
+                    with st.expander(f"Sources ({len(reply['sources'])})"):
+                        for source in sorted(reply["sources"], key=lambda s: s["number"]):
+                            render_source(source)
+                render_denial_notice(reply["denied"], turn["question"], f"turn{i}")
 
         question = st.chat_input("Ask about any department")
         if question:
@@ -43,8 +56,10 @@ def render() -> None:
                 response = api_client.post("/chat", json=body)
             except api_client.ApiError as err:
                 show_api_error(err)
+                st.text(f"Not answered: {question}")
             else:
-                st.session_state["conversation_id"] = response["conversation_id"]
+                # A new conversation id clears the old answers (access changed, card M3-06).
+                turns = answered_in(conversation_id, response)
                 turns.append({"question": question, "response": response})
                 st.rerun()
 

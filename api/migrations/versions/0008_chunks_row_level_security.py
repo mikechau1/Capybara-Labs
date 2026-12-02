@@ -23,20 +23,22 @@ The table owner (the migration login) is not limited: RLS is enabled, not forced
 migrations and the test suite connect as the owner; the API's login is checked to be the
 limited one at startup (`check_app_login`, app/db.py).
 
-Revision ID: 0007
-Revises: 0004
-Created: 2026-12-02
+What it guards against: our own code getting a scope wrong (a missing filter, a bug in the
+gateway). `app.scope_pools` and `app.chunk_maintenance` are ordinary settings, which any session
+can set, the API's own login included, so it doesn't protect against someone holding the API's
+database password.
 
-0005 and 0006 are taken by open PRs (access requests, conversations, webhooks). Whichever of
-those merges after this one points its down_revision here, or this one at theirs.
+Revision ID: 0008
+Revises: 0007
+Created: 2026-12-02 (written as 0007 on 0004; renumbered after 0005 to 0007 merged)
 """
 
 from collections.abc import Sequence
 
 from alembic import op
 
-revision: str = "0007"
-down_revision: str | None = "0004"
+revision: str = "0008"
+down_revision: str | None = "0007"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

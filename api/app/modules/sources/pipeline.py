@@ -128,7 +128,7 @@ def connector_for(source: Source) -> Connector:
         if source.source_type == SourceType.DOCS:
             return DocsConnector(folder=config["folder"])
         if source.source_type == SourceType.TICKETS:
-            return TicketsConnector()
+            return TicketsConnector.from_config(config)
         if source.source_type == SourceType.DISCORD:
             return DiscordConnector.from_config(config)
     except KeyError as missing:

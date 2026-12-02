@@ -90,7 +90,7 @@ def test_only_the_retrieval_module_reads_chunks():
 
 def needs_maintenance(source: str) -> bool:
     """Whether `source` uses Chunk (to write it, or for bookkeeping) without switching on chunk
-    maintenance: under row-level security (card ST-01, migration 0007) its deletes and
+    maintenance: under row-level security (card ST-01, migration 0008) its deletes and
     bookkeeping reads would then silently see no chunks."""
     tree = ast.parse(source)
     uses_chunk = any(_names_chunk(node) for node in ast.walk(tree))

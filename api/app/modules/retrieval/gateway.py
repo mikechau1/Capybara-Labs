@@ -15,7 +15,7 @@ the place where access is enforced:
   `(department_id, source_type, sensitivity) IN (...)`. Nothing is fetched and filtered
   afterwards, so a limit can never hide an allowed chunk behind forbidden ones, and a forbidden
   chunk never leaves the database.
-- Underneath, the database enforces the same pools itself (card ST-01, migration 0007): the
+- Underneath, the database enforces the same pools itself (card ST-01, migration 0008): the
   gateway declares them for the transaction, and row-level security hides every other chunk
   from the API's role, even if the WHERE clause above were wrong.
 
@@ -85,7 +85,7 @@ def search(
         return []
     embedder = embedder or get_embedder()
     [vector] = embedder.embed([query])
-    # The second layer (card ST-01, migration 0007): the database shows the API's role only
+    # The second layer (card ST-01, migration 0008): the database shows the API's role only
     # chunks in the pools named here, for this transaction, whatever the query's WHERE says.
     _declare_pools(db, pools)
     try:
@@ -119,7 +119,7 @@ def searchable_pools(scope: Scope, target_pools: Iterable[Pool] | None) -> froze
 
 def _declare_pools(db: Session, pools: frozenset[Pool]) -> None:
     """Sets the transaction's `app.scope_pools`, which the chunks table's row-level security
-    policy reads (migration 0007), and switches chunk maintenance off for the transaction, so
+    policy reads (migration 0008), and switches chunk maintenance off for the transaction, so
     a search never sees more than its pools even where maintenance was on (also set for a
     whole pooled connection). Transaction-local: both end with the transaction.
 

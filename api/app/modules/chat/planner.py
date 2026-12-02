@@ -2,7 +2,9 @@
 The pipeline (card M3-05) calls `plan_question`; the planner never sees company content.
 
     pools = describe_pools(department_names, available)     # e.g. {"finance/tickets": ...}
-    planned = plan_question(llm, question, pools, metrics={}, deadline=deadline)
+    planned = plan_question(
+        llm, question, pools, metrics=metrics.descriptions(), deadline=deadline
+    )  # metrics: retrieval.metrics
     planned.plan.sub_queries   # 1 to 3, each with a department and source type, or None (any)
     planned.plan.metric        # a metric name from `metrics`, or None (card M4-08)
     planned.fell_back          # True: the plan is the raw question over the whole scope
@@ -34,8 +36,9 @@ department; see the open decision on what counts as denied in `app/modules/llm/b
 fallback names none, so nothing specific can be denied; parse_plan tolerates loose spellings
 so that is rare. A malformed key in `pool_descriptions` is a caller bug and raises ValueError.
 
-For M4-08: metric parameters arrive as text; convert and check them, and compute the metric
-only over pools in the user's scope (a count over pools they can't read leaks).
+Metrics (card M4-08): the pipeline passes `retrieval.metrics.descriptions()` as `metrics`.
+This step only checks the name and the size of the text parameters; `retrieval.metrics`
+converts and checks their values, and counts only over the user's scope.
 
 Pool names come from every registered source, so a pool that exists only for restricted
 sources is still named to every user's planner (and so can be learned). Team decision for M3-05:

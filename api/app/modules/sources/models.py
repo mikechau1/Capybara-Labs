@@ -44,7 +44,7 @@ Other rules for the ingestion pipeline (card M2-04):
 
 Only the ingestion pipeline writes chunks, and only the retrieval module reads them.
 
-Row-level security (card ST-01, migration 0007): to the API's database role, chunks are
+Row-level security (card ST-01, migration 0008): to the API's database role, chunks are
 invisible unless the transaction declared their pool (the retrieval gateway does) or switched
 on chunk maintenance. Code that writes chunks, or checks which embedder made them, calls
 `allow_chunk_maintenance(db)` first in each transaction, or `keep_chunk_maintenance(db)` once
@@ -137,6 +137,10 @@ class Department(Timestamps, Base):
 
     id: Mapped[str] = mapped_column(String(50), primary_key=True)  # e.g. "engineering"
     name: Mapped[str] = mapped_column(String(100))  # e.g. "Engineering"
+    # The Discord webhook of the department's approvals channel, where its owners hear about new
+    # access requests (card M4-06). A password in effect: whoever has it can post there. Never
+    # returned by the API or logged; set with `python -m app.modules.notify.discord_webhook`.
+    owner_webhook_url: Mapped[str | None] = mapped_column(Text)
 
 
 class Source(Timestamps, Base):

@@ -1,10 +1,11 @@
 from uuid import UUID
 
-from fastapi import APIRouter
+from fastapi import APIRouter, BackgroundTasks
 
 from app.db import DbSession
 from app.modules.auth.dependencies import CurrentUser
-from app.modules.policies import service
+from app.modules.notify.access_requests import notify_owners_of_request
+from app.modules.policies import access_requests, service
 from app.modules.policies.schemas import (
     AccessRequest,
     AccessRequestCreate,
@@ -12,7 +13,6 @@ from app.modules.policies.schemas import (
     Grant,
     GrantCreate,
 )
-from app.shared.errors import not_implemented
 
 router = APIRouter(tags=["policies"])
 
@@ -44,27 +44,54 @@ def revoke_grant(grant_id: UUID, user: CurrentUser, db: DbSession) -> Grant:
 
 
 @router.post("/access-requests", response_model=AccessRequest, status_code=201)
-def create_access_request(body: AccessRequestCreate, user: CurrentUser) -> AccessRequest:
-    raise not_implemented("M4-04")
+def create_access_request(
+    body: AccessRequestCreate, user: CurrentUser, db: DbSession, background: BackgroundTasks
+) -> AccessRequest:
+    _expire_first(db, requester_id=user.user_id)
+    request = access_requests.create_request(db, user, body)
+    db.commit()
+    # Only once it's saved, and sent after the response: best effort, never blocks (M4-06).
+    notify_owners_of_request(db, background, user, request)
+    return request
 
 
+# The two lists also commit: reading expires stale requests first (see access_requests.py).
 @router.get("/access-requests/mine", response_model=list[AccessRequest])
-def my_access_requests(user: CurrentUser) -> list[AccessRequest]:
-    raise not_implemented("M4-04")
+def my_access_requests(user: CurrentUser, db: DbSession) -> list[AccessRequest]:
+    requests = access_requests.my_requests(db, user)
+    db.commit()
+    return requests
 
 
 @router.get("/access-requests/inbox", response_model=list[AccessRequest])
-def owner_inbox(user: CurrentUser) -> list[AccessRequest]:
-    raise not_implemented("M4-04")
+def owner_inbox(user: CurrentUser, db: DbSession) -> list[AccessRequest]:
+    requests = access_requests.inbox(db, user)
+    db.commit()
+    return requests
 
 
 @router.post("/access-requests/{request_id}/approve", response_model=AccessRequest)
 def approve_request(
-    request_id: str, body: AccessRequestDecision, user: CurrentUser
+    request_id: str, body: AccessRequestDecision, user: CurrentUser, db: DbSession
 ) -> AccessRequest:
-    raise not_implemented("M4-04")
+    _expire_first(db, request_id=request_id)
+    request = access_requests.approve(db, user, request_id, body)
+    db.commit()
+    return request
 
 
 @router.post("/access-requests/{request_id}/deny", response_model=AccessRequest)
-def deny_request(request_id: str, body: AccessRequestDecision, user: CurrentUser) -> AccessRequest:
-    raise not_implemented("M4-04")
+def deny_request(
+    request_id: str, body: AccessRequestDecision, user: CurrentUser, db: DbSession
+) -> AccessRequest:
+    _expire_first(db, request_id=request_id)
+    request = access_requests.deny(db, user, request_id, body)
+    db.commit()
+    return request
+
+
+def _expire_first(db: DbSession, **which: str) -> None:
+    """Expire the stale requests a call is about, and commit that on its own, so a refusal
+    that follows (409 "already expired", 403) can't roll the expiry back."""
+    access_requests.expire_stale(db, **which)
+    db.commit()
