@@ -3,7 +3,7 @@ import time
 from functools import lru_cache
 from typing import Annotated
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Response
 
 from app.config import Settings, get_settings
 from app.db import DbSession
@@ -86,3 +86,11 @@ def get_conversation(conversation_id: str, user: CurrentUser, db: DbSession) -> 
     if found is None:
         raise ApiError(404, "No conversation with that ID.")
     return found
+
+
+@router.delete("/conversations/{conversation_id}", status_code=204)
+def delete_conversation(conversation_id: str, user: CurrentUser, db: DbSession) -> Response:
+    if not conversations.delete_own(db, user, conversation_id):
+        raise ApiError(404, "No conversation with that ID.")
+    db.commit()
+    return Response(status_code=204)

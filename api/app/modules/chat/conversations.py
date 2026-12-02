@@ -23,6 +23,10 @@ Rules:
 - Earlier turns are sent to the model only within the same conversation, at most
   MAX_HISTORY_MESSAGES of them, newest kept.
 - Nothing is cached: every question is planned, searched and answered again.
+- A user can delete their own conversation (`delete_own`): it goes, with its messages. The
+  audit log keeps its own record of every question and what it read, so nothing leaves the
+  audit trail. Anyone else's ID is "not found", as above. A question still being answered in it
+  when it goes starts a new conversation, as for a closed one (`add_turn`).
 
 Known and accepted (#35 review): a conversation closes when the user's scope changes, not when
 one document's sensitivity does. If a document they read is raised from internal to restricted,
@@ -33,7 +37,7 @@ scope allows now.
 
 import uuid
 
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session
 
 from app.modules.chat import models
@@ -208,6 +212,33 @@ def close_stale(db: Session, principal: Principal, scope: Scope) -> int:
         .execution_options(synchronize_session="fetch")
     )
     return result.rowcount
+
+
+def delete_own(db: Session, principal: Principal, conversation_id: str) -> bool:
+    """Deletes the caller's conversation and its messages; False if it isn't theirs (or doesn't
+    exist). Not committed.
+
+    The row is locked first, so a question being stored in it (`add_turn` holds the same lock
+    until its commit) finishes before its messages are deleted, and none is left pointing at a
+    conversation that is gone."""
+    try:
+        key = uuid.UUID(conversation_id)
+    except ValueError:
+        return False
+    row = db.scalars(
+        select(models.Conversation)
+        .where(
+            models.Conversation.id == key,
+            models.Conversation.user_id == principal.user_id,
+        )
+        .with_for_update()
+    ).first()
+    if row is None:
+        return False
+    db.execute(delete(models.Message).where(models.Message.conversation_id == row.id))
+    db.execute(delete(models.Conversation).where(models.Conversation.id == row.id))
+    db.expunge(row)
+    return True
 
 
 def _own(db: Session, principal: Principal, conversation_id: str) -> models.Conversation | None:

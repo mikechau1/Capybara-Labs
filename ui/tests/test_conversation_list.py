@@ -4,7 +4,7 @@ import pytest
 from streamlit.testing.v1 import AppTest
 
 from components.answer import STATUS_MESSAGES
-from components.conversation_list import CLOSED, RESTARTED, to_turns
+from components.conversation_list import CLOSED, DELETED, RESTARTED, to_turns
 from core import api_client
 from core.api_client import ApiError
 
@@ -237,3 +237,57 @@ def test_new_conversation_clears_the_page_at_once(monkeypatch):
     assert not at.exception
     assert at.session_state["conversation_id"] is None
     assert "Nightly at 02:00 UTC" not in _shown(at)
+
+
+class DeletingApi(FakeApi):
+    """FakeApi that also deletes: a deleted conversation leaves the list, like the API."""
+
+    def __init__(self, **kwargs):
+        super().__init__(listed=("c2",), **kwargs)
+        self.deleted: list[str] = []
+
+    def __call__(self, method, path, **kwargs):
+        if method == "DELETE":
+            conversation_id = path.removeprefix("/conversations/")
+            if self.error is not None:
+                raise self.error
+            self.deleted.append(conversation_id)
+            self.listed.remove(conversation_id)
+            return None
+        return super().__call__(method, path, **kwargs)
+
+
+def test_a_conversation_can_be_deleted_from_the_sidebar(monkeypatch):
+    api = DeletingApi()
+    monkeypatch.setattr(api_client, "_request", api)
+    at = AppTest.from_function(_page, kwargs={"me": ME}).run()
+    at.sidebar.button(key="delete-c2").click().run()
+    assert not at.exception
+    assert api.deleted == ["c2"]
+    assert [b.key for b in at.sidebar.button if b.key and b.key.startswith("conv-")] == ["conv-c1"]
+    assert DELETED in [c.value for c in at.sidebar.caption]
+
+
+def test_deleting_the_open_conversation_clears_the_chat(monkeypatch):
+    api = DeletingApi()
+    monkeypatch.setattr(api_client, "_request", api)
+    at = AppTest.from_function(_page, kwargs={"me": ME}).run()
+    at.sidebar.button(key="conv-c1").click().run()
+    assert "Nightly at 02:00 UTC" in _shown(at)
+    at.sidebar.button(key="delete-c1").click().run()
+    assert not at.exception
+    assert api.deleted == ["c1"]
+    assert "Nightly at 02:00 UTC" not in _shown(at)
+    assert at.session_state["conversation_id"] is None
+    captions = [c.value for c in at.sidebar.caption]
+    assert DELETED in captions and CLOSED not in captions  # not "your access changed"
+
+
+def test_a_failed_delete_keeps_the_conversation_and_says_why(monkeypatch):
+    api = DeletingApi(error=ApiError(500, "The API failed."))
+    monkeypatch.setattr(api_client, "_request", api)
+    at = AppTest.from_function(_page, kwargs={"me": ME}).run()
+    at.sidebar.button(key="delete-c2").click().run()
+    assert not at.exception
+    assert "conv-c2" in [b.key for b in at.sidebar.button]
+    assert "The API failed." in [c.value for c in at.sidebar.caption]

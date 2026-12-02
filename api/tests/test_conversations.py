@@ -7,12 +7,13 @@ sensitivity, each chunk tagged with its pool.
 import json
 import subprocess
 import threading
+import uuid
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import Engine, select, text, update
+from sqlalchemy import Engine, func, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -581,3 +582,56 @@ def test_a_conversation_closed_while_answering_gets_no_new_turn(company):
     assert [tuple(r) for r in stored] == [(0, "user"), (1, "assistant")]
     events = company.scalars(select(AuditEvent).where(AuditEvent.type == "chat")).all()
     assert events[-1].detail["conversation_id"] == second.conversation_id
+
+
+# Deleting a conversation: the user's own, gone with its messages; the audit log keeps the
+# record of what was asked and read.
+
+
+def test_a_user_deletes_their_own_conversation_and_its_messages(company, api):
+    asked = api.post(CHAT, json={"question": BOTH}, headers=as_user("eng.member")).json()
+    conv = asked["conversation_id"]
+    api.post(CHAT, json={"question": BOTH, "conversation_id": conv}, headers=as_user("eng.member"))
+    audited = company.scalar(select(func.count()).select_from(AuditEvent))
+    commits = []
+    commit = company.commit
+    company.commit = lambda: (commits.append(True), commit())  # this test's commits are savepoints
+
+    deleted = api.delete(f"{CONVERSATIONS}/{conv}", headers=as_user("eng.member"))
+
+    assert deleted.status_code == 204
+    assert commits  # the delete is committed, not left to roll back with the request
+    assert api.get(CONVERSATIONS, headers=as_user("eng.member")).json() == []
+    assert api.get(f"{CONVERSATIONS}/{conv}", headers=as_user("eng.member")).status_code == 404
+    company.expire_all()
+    assert company.get(models.Conversation, uuid.UUID(conv)) is None
+    left = select(func.count()).select_from(models.Message)
+    assert company.scalar(left.where(models.Message.conversation_id == uuid.UUID(conv))) == 0
+    assert company.scalar(select(func.count()).select_from(AuditEvent)) == audited
+
+
+def test_only_the_owner_can_delete_a_conversation(company, api):
+    conv = api.post(CHAT, json={"question": BOTH}, headers=as_user("eng.member")).json()[
+        "conversation_id"
+    ]
+    for someone_else in ("fin.member", "eng.owner", "app.admin"):
+        refused = api.delete(f"{CONVERSATIONS}/{conv}", headers=as_user(someone_else))
+        assert refused.status_code == 404  # "not found", like opening it: an ID can't be probed
+    mine = api.get(CONVERSATIONS, headers=as_user("eng.member")).json()
+    assert [c["id"] for c in mine] == [conv]
+
+
+@pytest.mark.parametrize("conversation_id", ["not-a-uuid", str(uuid.uuid4())])
+def test_deleting_an_unknown_conversation_is_not_found(company, api, conversation_id):
+    gone = api.delete(f"{CONVERSATIONS}/{conversation_id}", headers=as_user("eng.member"))
+    assert gone.status_code == 404
+
+
+def test_the_other_conversations_stay(company, api):
+    first = api.post(CHAT, json={"question": BOTH}, headers=as_user("eng.member")).json()
+    second = api.post(CHAT, json={"question": BOTH}, headers=as_user("eng.member")).json()
+    api.delete(f"{CONVERSATIONS}/{first['conversation_id']}", headers=as_user("eng.member"))
+    left = api.get(CONVERSATIONS, headers=as_user("eng.member")).json()
+    assert [c["id"] for c in left] == [second["conversation_id"]]
+    opened = api.get(f"{CONVERSATIONS}/{second['conversation_id']}", headers=as_user("eng.member"))
+    assert len(opened.json()["messages"]) == 2

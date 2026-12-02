@@ -10,6 +10,9 @@ Asking in a closed conversation gets an answer in a new one (the API starts it).
 answers leave the page (`answered_in`): they may come from access the user no longer has. The
 same happens without a question: when the conversation on screen is no longer in the list (the
 list call is what closes it), its answers leave the page (`_clear_if_closed`).
+
+Each conversation has a delete button next to it (DELETE /conversations/{id}). Deleting the one
+on screen clears the chat first, so it doesn't read as closed by an access change.
 """
 
 import streamlit as st
@@ -17,6 +20,7 @@ import streamlit as st
 from core import api_client
 
 CLOSED = "That conversation was closed because your access changed. Ask again to start a new one."
+DELETED = "Conversation deleted."
 RESTARTED = (
     "Your access changed, so that question started a new conversation. The answers from before "
     "were cleared."
@@ -42,8 +46,16 @@ def render_conversation_list() -> str | None:
         else:
             _clear_if_closed(conversations)
         for conv in conversations:
-            if st.button(conv["title"], key=f"conv-{conv['id']}"):
+            title, bin_ = st.columns([5, 1], vertical_alignment="center")
+            if title.button(conv["title"], key=f"conv-{conv['id']}"):
                 _load(conv["id"])
+            if bin_.button(
+                "",
+                icon=":material/delete:",
+                key=f"delete-{conv['id']}",
+                help="Delete this conversation",
+            ):
+                _delete(conv["id"])
     return st.session_state.get("conversation_id")
 
 
@@ -57,6 +69,21 @@ def _clear_if_closed(conversations: list[dict]) -> None:
     st.session_state["conversation_id"] = None
     st.session_state["chat_turns"] = []
     st.session_state["conversation_notice"] = CLOSED
+    st.rerun()
+
+
+def _delete(conversation_id: str) -> None:
+    try:
+        api_client.delete(f"/conversations/{conversation_id}")
+    except api_client.ApiError as err:
+        if err.status_code != 404:  # 404: already gone (closed, or deleted in another tab)
+            st.session_state["conversation_notice"] = err.detail
+            st.rerun()
+            return
+    if st.session_state.get("conversation_id") == conversation_id:
+        st.session_state["conversation_id"] = None
+        st.session_state["chat_turns"] = []
+    st.session_state["conversation_notice"] = DELETED
     st.rerun()
 
 

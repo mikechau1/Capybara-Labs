@@ -1,7 +1,8 @@
 """The only way the UI talks to the API. Card M1-07 owns this file.
 
-Pages call `get` and `post` with a path such as "/grants". Do not add per-feature helpers here;
-keep feature code in your own page or component so teammates do not collide in this file.
+Pages call `get`, `post` and `delete` with a path such as "/grants". Do not add per-feature
+helpers here; keep feature code in your own page or component so teammates do not collide in
+this file.
 """
 
 import uuid
@@ -57,6 +58,10 @@ def post(path: str, json: dict[str, Any] | None = None) -> Any:
     return _request("POST", path, json=json)
 
 
+def delete(path: str) -> Any:
+    return _request("DELETE", path)
+
+
 def _request(method: str, path: str, **kwargs: Any) -> Any:
     url = f"{config.API_BASE_URL}/api/v1{path}"
     request_id = uuid.uuid4().hex
@@ -84,4 +89,6 @@ def _request(method: str, path: str, **kwargs: Any) -> Any:
             body.get("errors"),
             request_id=request_id,
         )
+    if response.status_code == 204 or not response.content:  # e.g. a DELETE: nothing to read
+        return None
     return response.json()
