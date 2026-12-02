@@ -1,6 +1,7 @@
 """The ingestion schedule (card M4-10)."""
 
 import logging
+from pathlib import Path
 
 import pytest
 
@@ -98,3 +99,15 @@ def test_stopping_the_container_exits_cleanly():
     with pytest.raises(SystemExit) as stopped:
         scheduler._stop(15, None)
     assert stopped.value.code == 0
+
+
+def test_the_scheduler_service_gets_the_api_s_database_settings():
+    # The scheduler runs ingestion with the api's login, so it gets exactly the api's
+    # `environment`: no owner credentials (card M3-07, which came after this service was
+    # written), and the tickets login with its default (card M4-07).
+    import yaml
+
+    compose_file = Path(__file__).resolve().parents[2] / "docker-compose.yml"
+    services = yaml.safe_load(compose_file.read_text(encoding="utf-8"))["services"]
+    assert services["scheduler"].get("environment") == services["api"]["environment"]
+    assert services["scheduler"]["env_file"] == services["api"]["env_file"]
