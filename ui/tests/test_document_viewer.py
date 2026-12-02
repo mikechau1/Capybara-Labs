@@ -84,6 +84,8 @@ def test_open_shows_the_whole_document_as_plain_text(monkeypatch):
     assert api.paths == [f"/documents/{DOC_ID}"]
     assert DOCUMENT["text"] in texts(at)  # shown as written: no markdown, so no live link
     assert not any("evil.example" in m.value for m in at.markdown)
+    # Says how widely it may be read, like the sources panel.
+    assert any(c.value == "Finance · Docs · :material/lock: Internal" for c in at.caption)
 
 
 def test_a_discord_source_links_its_original_in_the_viewer(monkeypatch):

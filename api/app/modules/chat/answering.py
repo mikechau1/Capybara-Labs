@@ -132,6 +132,7 @@ def answer_from_chunks(
             link=chunk.link,
             snippet=snippet(clean(chunk.text)),
             document_id=_viewable(chunk.document_id),
+            sensitivity=chunk.sensitivity,
         )
         for number, chunk in enumerate(cited, start=1)
     ]

@@ -1033,6 +1033,7 @@ def test_sources_carry_what_the_sources_panel_shows():
         link="https://t/1",
         department="engineering",
         source_type=SourceType.DOCS,
+        sensitivity=Sensitivity.PUBLIC,
     )
     (source,) = _answer("Yes [1].", chunks=[chunk]).sources
     assert (source.number, source.title, source.department, source.source_type, source.link) == (
@@ -1042,6 +1043,9 @@ def test_sources_carry_what_the_sources_panel_shows():
         SourceType.DOCS,
         "https://t/1",
     )
+    # The panel labels it public, so a reader from another department sees why they may read
+    # it: under "no access to Engineering docs", unlabelled Engineering sources looked like a leak.
+    assert source.sensitivity is Sensitivity.PUBLIC
     assert len(source.snippet) <= SNIPPET_CHARS and source.snippet.endswith("…")
     assert long_text.startswith(source.snippet[:-1])
 

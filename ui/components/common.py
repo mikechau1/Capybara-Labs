@@ -21,6 +21,24 @@ def show_api_error(err: ApiError) -> None:
         st.caption(f"Reference: {err.request_id}")
 
 
+# How widely an item may be read. Public items of any department reach everyone, so a source
+# from a department the reader has no access to is always one of these: the label says so.
+SENSITIVITY_LABELS = {
+    "public": ":material/public: Public: anyone in the company can read it",
+    "internal": ":material/lock: Internal",
+    "restricted": ":material/lock: Restricted",
+}
+
+
+def item_caption(item: dict) -> str:
+    """ "Finance · Docs · <how widely it may be read>" for a source or a document. Items stored
+    before their sensitivity was kept have no label."""
+    words = [item["department"].title(), item["source_type"].title()]
+    if label := SENSITIVITY_LABELS.get(item.get("sensitivity") or ""):
+        words.append(label)
+    return " · ".join(words)
+
+
 def dev_label(card: str) -> None:
     """Mark which board card owns a page or region. Shown only in AUTH_MODE=dev."""
     if config.AUTH_MODE == "dev":

@@ -9,6 +9,7 @@ an image.
 
 import streamlit as st
 
+from components.common import item_caption
 from components.document_viewer import open_document, web_link
 
 
@@ -35,7 +36,7 @@ def render_source(source: dict, anchor: bool = False, key: str = "") -> None:
     else:
         st.markdown(f"**\\[{number}\\]**")
     st.text(source["title"])
-    st.caption(f"{source['department'].title()} · {source['source_type']}")
+    st.caption(item_caption(source))
     st.text(source["snippet"])
     # Open: the whole document in the viewer (issue #56), or else a real web page. A ticket
     # count (card M4-08) has neither; a docs path or the tickets' placeholder is never a link.

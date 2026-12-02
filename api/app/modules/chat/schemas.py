@@ -6,7 +6,7 @@ from typing import Literal
 from pydantic import BaseModel, Field, field_validator
 
 from app.shared.answer_text import visible
-from app.shared.types import SourceType
+from app.shared.types import Sensitivity, SourceType
 
 MAX_QUESTION_CHARS = 4000  # the planner's limit too (chat.planner.MAX_QUESTION_CHARS)
 
@@ -33,6 +33,10 @@ class Source(BaseModel):
     # For the document viewer (GET /documents/{id}, issue #56). None for a ticket count (card
     # M4-08), which has no document, and for answers stored before the viewer existed.
     document_id: str | None = None
+    # How widely the item may be read, shown next to it: a public item of a department the
+    # asker can't otherwise read is labelled as such, so it doesn't look like a leak. None for
+    # answers stored before it was kept. A ticket count has the highest level it counted.
+    sensitivity: Sensitivity | None = None
 
 
 class DeniedPool(BaseModel):

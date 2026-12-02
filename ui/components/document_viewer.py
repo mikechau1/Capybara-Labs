@@ -16,7 +16,7 @@ from urllib.parse import urlparse
 
 import streamlit as st
 
-from components.common import show_api_error
+from components.common import item_caption, show_api_error
 from core import api_client
 
 NOT_AVAILABLE = "This document isn't available to you, or it no longer exists."
@@ -44,9 +44,7 @@ def open_document(document_id: str) -> None:
             show_api_error(err)
         return
     st.text(document["title"])
-    st.caption(
-        f"{document['department'].title()} · {document['source_type']} · {document['sensitivity']}"
-    )
+    st.caption(item_caption(document))
     original = web_link(document.get("link"))
     if original:
         st.link_button("Open the original", original)

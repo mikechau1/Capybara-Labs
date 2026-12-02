@@ -8,6 +8,11 @@ from core.api_client import ApiError
 from core.navigation import PAGES, visible_pages
 
 APP = str(Path(__file__).parent.parent / "app.py")
+DENIED_FINANCE_TICKETS = (
+    "Only the **public** items in **Finance tickets** were searched. "
+    "You don't have access to the rest."
+)
+PUBLIC_LABEL = "Public: anyone in the company can read it"
 
 MEMBER = {
     "user_id": "dev-eng-member",
@@ -31,6 +36,7 @@ CHAT_RESPONSE = {
             "source_type": "docs",
             "link": "https://example.com/doc",
             "snippet": "Vendor review must finish before payment.",
+            "sensitivity": "public",
         }
     ],
     "denied": [{"department": "finance", "source_type": "tickets"}],
@@ -104,5 +110,24 @@ def test_chat_shows_answer_sources_and_denial(monkeypatch):
     assert "Payments are blocked" in page_text
     # Titles are plain text, never markdown (card M3-08).
     assert "Vendor review checklist" in [t.value for t in at.text]
-    assert "You don't have access to **Finance tickets**" in page_text
+    # Public items of a denied pool may still be cited, so the notice says only those were
+    # searched, and each source says it is public: neither may read as a leak.
+    assert DENIED_FINANCE_TICKETS in page_text
+    assert "You don't have access to **" not in page_text  # the old wording
     assert any(b.label == "Request access" for b in at.button)
+    assert any(PUBLIC_LABEL in c.value for c in at.caption)
+
+
+def test_a_source_stored_before_sensitivity_was_kept_has_no_label(monkeypatch):
+    old = {k: v for k, v in CHAT_RESPONSE["sources"][0].items() if k != "sensitivity"}
+
+    def api(method, path, **kwargs):
+        if path == "/chat":
+            return {**CHAT_RESPONSE, "sources": [old]}
+        return fake_api(method, path, **kwargs)
+
+    monkeypatch.setattr(api_client, "_request", api)
+    at = AppTest.from_function(_render_page, kwargs={"key": "chat"}).run()
+    at.chat_input[0].set_value("What's blocking the Q4 vendor payments?").run()
+    assert not at.exception
+    assert any(c.value == "Engineering · Docs" for c in at.caption)

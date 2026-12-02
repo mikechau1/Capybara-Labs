@@ -149,7 +149,7 @@ def test_the_whole_loop(monkeypatch):
     # 1. The member is denied, and the notice opens the request with the question filled in.
     chat = page(monkeypatch, api, "chat", MEMBER)
     chat.chat_input[0].set_value(QUESTION).run()
-    assert any("You don't have access to **Finance docs**" in m.value for m in chat.markdown)
+    assert any("public** items in **Finance docs** were searched" in m.value for m in chat.markdown)
     chat.button(key="turn0-request-0").click().run()
     assert [t.value for t in chat.text_area] == [QUESTION]
 
