@@ -3,8 +3,16 @@
 [extend]
 useDefault = true
 
-[[allowlists]]
-description = "Streamlit widget keys in UI tests (key=\"approve-until-r1\") are names, not secrets"
+# Streamlit widget keys in UI tests (key="approve-until-r1") are names, not secrets, but the
+# generic-api-key rule reads them as keys. The allowlist is on that one rule, and needs both the
+# path and the line to match (AND), so every other rule (a GitHub token, say) still applies in
+# ui/tests/. A top-level [[allowlists]] with `paths` would skip those files for every rule,
+# whatever its condition (gitleaks 8.30): api/tests/test_secrets_config.py refuses one.
+[[rules]]
+id = "generic-api-key"
+[[rules.allowlists]]
+description = "Streamlit widget keys in UI tests"
+condition = "AND"
 paths = ['''^ui/tests/.*\.py$''']
 regexTarget = "line"
 regexes = ['''\bkey="[a-z0-9-]+"''']
