@@ -69,7 +69,8 @@ The model gets no tools and none of the machine's setup:
 |---|---|---|
 | Timeout, CLI crash, 408, 429, 5xx | `LLMUnavailable` | Once, by `RetryingLLM` |
 | The CLI can't fit the reply to the schema (`error_max_structured_output_retries`), or the reply has the wrong shape | `LLMBadOutput` | No; the planner falls back to a plain search |
-| Any other 4xx: an expired login (401, 403) or a bad `LLM_MODEL` (400, 404) | `LLMError` | No; logged as "refused: check the login and LLM_MODEL" |
+| Any other 4xx: an expired login (401, 403) or a bad `LLM_MODEL` (400, 404), and a CLI that isn't logged in | `LLMError` | No; logged as "refused: check the login and LLM_MODEL" |
+| The `claude` command is missing, or is a `.cmd`/`.bat` shim (on Windows, cmd.exe would cut the multi-line prompt) | `LLMError` | No; logged with what to fix. The API still starts, and each question fails with "can't answer right now" |
 
 The CLI would also retry 429 and 5xx on its own (10 times by default). The adapter sets
 `CLAUDE_CODE_MAX_RETRIES=0`, so `RetryingLLM`'s one retry is the only one.
@@ -77,13 +78,24 @@ The CLI would also retry 429 and 5xx on its own (10 times by default). The adapt
 ## Several questions at once
 
 - **With the machine's own login,** every run writes your Claude Code state (`~/.claude.json`),
-  and runs at the same time can corrupt it. So the calls of one API process take turns: a
-  question waits for the one before it, and gives up (`LLMUnavailable`) if its time runs out
-  while waiting. Run one API process (the default) on a login.
+  and runs at the same time can corrupt it. So the calls of one API process take turns, in no
+  set order: a question waits until no other call is running, and gives up (`LLMUnavailable`) if
+  its time runs out first; the wait counts against its time. This doesn't cover other writers:
+  run one API process (the default) on a login, and don't use your interactive Claude Code on
+  the same login while a demo is running.
 - **With a credential,** each run has its own empty home folder, so calls run side by side.
 
 Text to and from the CLI is UTF-8 whatever the machine's locale, so a question in Japanese
 works on Windows too.
+
+**Proxies and certificates:** `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY`, `ALL_PROXY`,
+`NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE` and `SSL_CERT_DIR` reach the CLI in both modes, as does
+`SYSTEMROOT` on Windows. Logins that rely on Claude Code's own settings files (an `apiKeyHelper`,
+Bedrock or Vertex) aren't supported: `--setting-sources ""` keeps those files out.
+
+**Not handled yet (Windows):** a timeout kills `claude`, but a helper process the npm shim
+started can keep the pipes open, so the call can outlast its timeout. Point
+`CLAUDE_CODE_COMMAND` at `claude.exe`, which also avoids the `.cmd` shim above.
 
 ## Setting it up
 

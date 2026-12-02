@@ -58,6 +58,8 @@ import time
 from collections.abc import Callable, Mapping
 from typing import Any
 
+from pydantic import SecretStr
+
 from app.config import Settings
 from app.modules.llm.base import (
     DraftAnswer,
@@ -95,6 +97,27 @@ _LOGIN_ENV = (
 _WRONG_SHAPE = frozenset({"error_max_structured_output_retries"})
 # 4xx statuses worth one retry: a request timeout and a rate limit.
 _RETRYABLE_4XX = frozenset({408, 429})
+# How the CLI's result starts when the machine's Claude Code isn't logged in (checked with
+# 2.1.334): an error with no API status, which is refused like a 401, not retried.
+_NO_LOGIN = "Not logged in"
+
+
+# Passed through in both modes, if set: network and certificate settings (behind a company
+# proxy nothing else gets out), and Windows' system folder, which Node needs. No API secret.
+PASSED_THROUGH = (
+    "HTTPS_PROXY",
+    "HTTP_PROXY",
+    "NO_PROXY",
+    "ALL_PROXY",
+    "https_proxy",
+    "http_proxy",
+    "no_proxy",
+    "all_proxy",
+    "NODE_EXTRA_CA_CERTS",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "SYSTEMROOT",
+)
 
 # Keys of the CLI's JSON reply that are numbers about the call, safe to log.
 _USAGE_KEYS = (
@@ -126,7 +149,8 @@ def run_headless(
             home = {"HOME": folder, "CLAUDE_CONFIG_DIR": folder}
         else:
             home = {name: os.environ[name] for name in _LOGIN_ENV if name in os.environ}
-        child_env = {"PATH": os.environ.get("PATH", os.defpath), **home, **env}
+        passed = {name: os.environ[name] for name in PASSED_THROUGH if name in os.environ}
+        child_env = {"PATH": os.environ.get("PATH", os.defpath), **passed, **home, **env}
         try:
             return subprocess.run(
                 argv,
@@ -173,9 +197,11 @@ HISTORY_NOTE = (
 
 # With the machine's own login, every run reads and writes the developer's own Claude Code
 # state (~/.claude.json and its config folder), and runs at the same time can leave it corrupt.
-# So in that mode the calls of this process take turns; a question waits for the one before it.
-# Several API processes on one login would still overlap: run one (the default), or use a
-# credential, where each run has its own throwaway home folder and nothing is shared.
+# So in that mode the calls of this process take turns, in no set order: a question waits until
+# no other call is running, and gives up (LLMUnavailable) if its time runs out first. This
+# doesn't cover other writers: several API processes on one login, or the developer's own
+# interactive Claude Code. Run one API process (the default), or use a credential, where each
+# run has its own throwaway home folder and nothing is shared.
 _LOGIN_LOCK = threading.Lock()
 
 
@@ -183,23 +209,21 @@ class ClaudeCodeLLM:
     """`LLM` through headless Claude Code. Construct it with `Settings` (see `get_llm`)."""
 
     def __init__(self, settings: Settings, clock: Callable[[], float] = time.monotonic) -> None:
-        command = shutil.which(settings.claude_code_command)
-        if command is None:
-            raise ValueError(
-                f"LLM_PROVIDER=claude_code, but {settings.claude_code_command!r} is not installed "
-                "or not on PATH. Install Claude Code, or set LLM_PROVIDER=stub."
-            )
-        self.command = command
+        # Checked when a call is made, not here: get_chat_llm builds an adapter per request, so
+        # raising here was a bare 500 on every question. A call fails as a model error instead.
+        self.command = shutil.which(settings.claude_code_command)
+        self._command_problem = _command_problem(self.command)
         self.model = settings.llm_model
         self.timeout_seconds = settings.llm_timeout_seconds
         self._clock = clock
         # No credential: the machine's own Claude Code login (the usual case).
         self._credential: dict[str, str] = {}
-        if settings.claude_code_oauth_token:
-            token = settings.claude_code_oauth_token.get_secret_value()
+        token = _secret(settings.claude_code_oauth_token)
+        key = _secret(settings.llm_api_key)
+        if token:
             self._credential = {"CLAUDE_CODE_OAUTH_TOKEN": token}
-        elif settings.llm_api_key:
-            self._credential = {"ANTHROPIC_API_KEY": settings.llm_api_key.get_secret_value()}
+        elif key:
+            self._credential = {"ANTHROPIC_API_KEY": key}
 
     def plan(
         self,
@@ -264,16 +288,26 @@ class ClaudeCodeLLM:
         deadline: float | None,
     ) -> str | dict[str, Any]:
         """The reply's JSON object (or its text) for parse_plan / parse_answer."""
+        if self._command_problem is not None:
+            # Not retried (plain LLMError): installing it, or pointing at the right file, fixes it.
+            log.warning("LLM %s refused: %s", operation, self._command_problem[1])
+            raise LLMError(self._command_problem[0])
         timeout = self._timeout(deadline)
         if self._credential:
             started = self._clock()
             done = self._run(prompt, shape, timeout)
         else:
+            waiting = time.monotonic()
             if not _LOGIN_LOCK.acquire(timeout=timeout):
                 raise LLMUnavailable("the model was busy with another question")
             try:
-                # The wait counts against the deadline (a call without one keeps its timeout).
-                timeout = self._timeout(deadline)
+                # The wait counts against the call's time: the deadline's, or its own timeout.
+                if deadline is not None:
+                    timeout = self._timeout(deadline)
+                else:
+                    timeout -= time.monotonic() - waiting
+                    if timeout <= 0:
+                        raise LLMUnavailable("no time left for the model call")
                 started = self._clock()
                 done = self._run(prompt, shape, timeout)
             finally:
@@ -320,7 +354,11 @@ class ClaudeCodeLLM:
             log.warning("LLM %s answered in the wrong shape", operation, extra=failure)
             raise LLMBadOutput("the model's reply was not in the expected shape")
         if done.returncode != 0 or envelope.get("is_error") or envelope.get("subtype") != "success":
-            if status is not None and 400 <= status < 500 and status not in _RETRYABLE_4XX:
+            result = envelope.get("result")
+            logged_out = status is None and isinstance(result, str) and result.startswith(_NO_LOGIN)
+            if logged_out or (
+                status is not None and 400 <= status < 500 and status not in _RETRYABLE_4XX
+            ):
                 # A bad LLM_MODEL or an expired login won't fix itself: no retry (RetryingLLM
                 # retries only LLMUnavailable), and the log says so plainly.
                 log.warning(
@@ -344,3 +382,26 @@ class ClaudeCodeLLM:
             return structured
         result = envelope.get("result")
         return result if isinstance(result, str) else ""
+
+
+def _command_problem(command: str | None) -> tuple[str, str] | None:
+    """Why the CLI can't be run as configured: (error text, log hint), or None."""
+    if command is None:
+        return (
+            "the model command is not installed",
+            "the Claude Code CLI is not installed or not on PATH (install it, set "
+            "CLAUDE_CODE_COMMAND, or set LLM_PROVIDER=stub)",
+        )
+    if os.path.splitext(command)[1].lower() in {".cmd", ".bat"}:
+        # cmd.exe ends a command at a newline, so the multi-line system prompt would be cut.
+        return (
+            "the model command can't take a multi-line prompt",
+            "CLAUDE_CODE_COMMAND is a .cmd/.bat shim; point it at the claude executable "
+            "(claude.exe) instead",
+        )
+    return None
+
+
+def _secret(value: SecretStr | None) -> str:
+    """A credential's value, or "" when it's unset or only spaces (then the machine's login)."""
+    return value.get_secret_value().strip() if value is not None else ""

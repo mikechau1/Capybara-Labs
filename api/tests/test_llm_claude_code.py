@@ -19,6 +19,7 @@ from pathlib import Path
 import pytest
 
 from app.config import Settings
+from app.modules.chat.router import get_chat_llm
 from app.modules.llm import RetryingLLM, claude_code, get_llm
 from app.modules.llm.base import (
     DraftAnswer,
@@ -28,7 +29,13 @@ from app.modules.llm.base import (
     Plan,
     Turn,
 )
-from app.modules.llm.claude_code import _LOGIN_ENV, HISTORY_NOTE, ClaudeCodeLLM, render_messages
+from app.modules.llm.claude_code import (
+    _LOGIN_ENV,
+    HISTORY_NOTE,
+    PASSED_THROUGH,
+    ClaudeCodeLLM,
+    render_messages,
+)
 from app.modules.llm.prompts import (
     ANSWER_RULES,
     BEGIN_SOURCES,
@@ -123,7 +130,7 @@ class FakeCli:
 def _no_credential_from_the_shell(monkeypatch):
     """`Settings()` reads the environment, so a token or key exported in the developer's shell
     would switch every test to isolated mode. Tests that want a credential pass it in."""
-    for name in ("CLAUDE_CODE_OAUTH_TOKEN", "LLM_API_KEY", "ANTHROPIC_API_KEY"):
+    for name in ("CLAUDE_CODE_OAUTH_TOKEN", "LLM_API_KEY", "ANTHROPIC_API_KEY", *PASSED_THROUGH):
         monkeypatch.delenv(name, raising=False)
 
 
@@ -217,7 +224,8 @@ def _assert_locked_down(argv: list[str]) -> None:
     assert "--bare" not in argv  # bare mode refuses plan (OAuth) logins
 
 
-IGNORED = {"PWD", "SHLVL", "_", "LC_CTYPE"}  # set by the shell that runs the fake script
+# Set by the shell that runs the fake script, or by macOS for every process (CoreFoundation).
+IGNORED = {"PWD", "SHLVL", "_", "LC_CTYPE", "__CF_USER_TEXT_ENCODING"}
 
 
 def test_by_default_the_cli_uses_the_machines_own_login(cli, monkeypatch, tmp_path):
@@ -292,7 +300,9 @@ def test_with_a_token_the_cli_sees_nothing_of_the_machine(cli, monkeypatch):
     }
     assert env["CLAUDE_CODE_OAUTH_TOKEN"] == "oauth-token-1"
     # An empty throwaway folder is the working folder, HOME and config folder.
-    assert env["HOME"] == env["CLAUDE_CONFIG_DIR"] == call["cwd"]
+    # realpath: macOS reports /var/folders/... as /private/var/folders/... from inside the child.
+    assert os.path.realpath(env["HOME"]) == os.path.realpath(env["CLAUDE_CONFIG_DIR"])
+    assert os.path.realpath(env["HOME"]) == os.path.realpath(call["cwd"])
     assert call["cwd_files"] == []
     assert not Path(call["cwd"]).exists()  # removed afterwards
 
@@ -523,9 +533,29 @@ def test_an_answer_in_the_wrong_shape_is_bad_output(cli):
     _raises_cleanly(error, "SECRET")
 
 
-def test_a_missing_command_is_refused_when_the_adapter_is_built(cli, tmp_path):
-    with pytest.raises(ValueError, match="LLM_PROVIDER=stub"):
-        ClaudeCodeLLM(settings(cli, claude_code_command=str(tmp_path / "no-such-claude")))
+def test_a_missing_command_fails_the_call_not_the_request(cli, tmp_path, caplog):
+    # get_chat_llm builds the adapter for every request: raising there was a bare 500 on every
+    # question (#31 review). Now the call fails as a model error, which the planner falls back
+    # on and the answer step reports as "can't answer right now". Not retried: installing it is
+    # the fix, which the log says.
+    missing = settings(cli, claude_code_command=str(tmp_path / "no-such-claude"))
+    assert get_chat_llm(missing)  # building it no longer raises
+    with caplog.at_level(logging.WARNING), pytest.raises(LLMError) as error:
+        RetryingLLM(ClaudeCodeLLM(missing), pause_seconds=0).plan("q", POOLS, {})
+    assert not isinstance(error.value, LLMUnavailable | LLMBadOutput)
+    assert "not installed" in caplog.text and cli.calls == []
+
+
+def test_a_cmd_shim_is_refused_rather_than_cut_short(cli, tmp_path, caplog):
+    # On Windows an npm install's `claude.cmd` runs through cmd.exe, which ends a command at a
+    # newline: the multi-line system prompt and schema would be cut (#31 review).
+    shim = tmp_path / "claude.cmd"
+    shim.write_text("@echo off", encoding="utf-8")
+    shim.chmod(shim.stat().st_mode | stat.S_IXUSR)
+    with caplog.at_level(logging.WARNING), pytest.raises(LLMError) as error:
+        ClaudeCodeLLM(settings(cli, claude_code_command=str(shim))).plan("q", POOLS, {})
+    assert not isinstance(error.value, LLMUnavailable)
+    assert "claude.exe" in caplog.text or "executable" in caplog.text
 
 
 # Logs: token use, never content
@@ -592,3 +622,59 @@ def test_the_real_cli_plans_and_answers():
     assert plan.sub_queries
     draft = llm.answer("What is on hold?", [CHUNK], [])
     assert draft.text and set(draft.cited) <= {1}
+
+
+# Review of #31, second round
+
+
+@pytest.mark.parametrize("credential", [{}, {"claude_code_oauth_token": "t"}])
+def test_proxy_and_certificate_settings_reach_the_cli(cli, monkeypatch, credential):
+    # Behind a company proxy every call failed: the child got only PATH and the login
+    # variables (#31 review). In both modes these go through.
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.example:3128")
+    monkeypatch.setenv("NO_PROXY", "localhost")
+    monkeypatch.setenv("NODE_EXTRA_CA_CERTS", "/etc/ssl/company.pem")
+    ClaudeCodeLLM(settings(cli, **credential)).plan("q", POOLS, {})
+    [call] = cli.calls
+    assert call["env"]["HTTPS_PROXY"] == "http://proxy.example:3128"
+    assert call["env"]["NO_PROXY"] == "localhost"
+    assert call["env"]["NODE_EXTRA_CA_CERTS"] == "/etc/ssl/company.pem"
+
+
+def test_a_credential_of_only_spaces_means_the_machines_login(cli, monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    ClaudeCodeLLM(settings(cli, claude_code_oauth_token="   ")).plan("q", POOLS, {})
+    [call] = cli.calls
+    assert "CLAUDE_CODE_OAUTH_TOKEN" not in call["env"]
+    assert call["env"]["HOME"] == str(tmp_path)  # not a throwaway folder: the login is used
+
+
+def test_a_cli_that_isnt_logged_in_is_refused_not_retried(cli, caplog):
+    # What Claude Code 2.1.334 returns with no login (checked): an error with no API status.
+    cli.reply(
+        envelope(result="Not logged in · Please run /login", is_error=True, api_error_status=None),
+        exit=1,
+    )
+    with caplog.at_level(logging.WARNING), pytest.raises(LLMError) as error:
+        _retrying(cli).plan("q", POOLS, {})
+    assert not isinstance(error.value, LLMUnavailable | LLMBadOutput)
+    assert len(cli.calls) == 1
+    assert "refused" in caplog.text
+
+
+def test_waiting_for_a_turn_counts_against_the_timeout(cli):
+    # Without a deadline, one call took its timeout to wait and then a fresh full timeout to
+    # run (#31 review). The wait now comes off the run's time.
+    cli.reply(envelope(PLAN), sleep=1.2)
+    llm = ClaudeCodeLLM(settings(cli, llm_timeout_seconds=1.5))
+    holder = threading.Thread(target=lambda: _hold_the_login_lock(0.6))
+    holder.start()
+    time.sleep(0.1)  # let it take the lock first
+    with pytest.raises(LLMUnavailable):
+        llm.plan("q", POOLS, {})  # waits ~0.5 s, so only ~1.0 s is left for a 1.2 s run
+    holder.join()
+
+
+def _hold_the_login_lock(seconds: float) -> None:
+    with claude_code._LOGIN_LOCK:
+        time.sleep(seconds)

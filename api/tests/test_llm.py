@@ -2,6 +2,7 @@
 
 import ast
 import logging
+import re
 from pathlib import Path
 
 import pytest
@@ -471,9 +472,25 @@ PROVIDER_PACKAGES = {
     # would skip the prompt fencing and the reply parsers (card M3-02).
     "app.modules.llm.claude_code",
 }
-# Model CLIs run as a command. A string that is exactly one of these names, outside the llm
-# module and the settings class, is how a subprocess call would start one.
+# Model CLIs run as a command. A string whose first word is one of these names (any folder, with
+# or without .exe / .cmd / .bat), or that names their npm package, is how a subprocess call would
+# start one, outside the llm module and the settings class.
 PROVIDER_COMMANDS = {"claude", "codex"}
+PROVIDER_CLI_PACKAGES = ("@anthropic-ai/claude-code", "@openai/codex")
+
+
+def _starts_a_model_cli(text: str) -> bool:
+    if any(package in text for package in PROVIDER_CLI_PACKAGES):
+        return True
+    words = text.strip().split()
+    if not words:
+        return False
+    name = re.split(r"[\\/]", words[0])[-1].lower()
+    for suffix in (".exe", ".cmd", ".bat"):
+        name = name.removesuffix(suffix)
+    return name in PROVIDER_COMMANDS
+
+
 PROVIDER_PREFIXES = ("langchain",)  # langchain, langchain_core, langchain_openai, ...
 PROVIDER_HOSTS = (
     "api.openai.com",
@@ -668,8 +685,8 @@ def provider_imports(source: str, settings_file: bool = False) -> list[str]:
         elif isinstance(node, ast.Constant) and isinstance(node.value, str | bytes):
             text = node.value if isinstance(node.value, str) else node.value.decode("latin-1")
             found += [f"provider host {h}" for h in PROVIDER_HOSTS if h in text]
-            if text.strip() in PROVIDER_COMMANDS and not settings_file:
-                found.append(f"model command {text.strip()}")
+            if _starts_a_model_cli(text) and not settings_file:
+                found.append(f"model command {text.strip()[:60]}")
             found += [
                 f"LLM connection setting {n.upper()}"
                 for n in LLM_CONNECTION_SETTINGS
@@ -735,6 +752,13 @@ def provider_imports(source: str, settings_file: bool = False) -> list[str]:
         "import app.modules.llm.claude_code",
         "import subprocess\nsubprocess.run(['claude', '-p', question])",
         "import subprocess\nsubprocess.run(['codex', 'exec', question])",
+        # The usual other ways of starting it (#31 review): a shell line, a full path, Windows
+        # names, npx.
+        "import subprocess\nsubprocess.run('claude -p ' + question, shell=True)",
+        "CMD = '/usr/local/bin/claude'",
+        "CMD = 'claude.exe'",
+        "CMD = 'C:\\\\tools\\\\claude.cmd'",
+        "import subprocess\nsubprocess.run(['npx', '@anthropic-ai/claude-code', '-p', q])",
     ],
 )
 def test_the_boundary_check_catches(source):
@@ -759,6 +783,7 @@ def test_the_boundary_check_catches(source):
         "result = session.exec(statement)",
         "value = obj.eval(expr)",
         "TITLE = 'Ask Claude about your company'",  # the name in text is fine; only a command
+        "NOTE = 'claudette is a name'",
         "from app.modules.llm.claude_code_notes import X",  # a different module
     ],
 )
