@@ -11,7 +11,8 @@ What each question is scored on:
     bad plan       its pool wasn't searched: the planner aimed elsewhere
     bad chunking   its pool was searched, but none of its chunks ranked high enough
     not cited      it was retrieved, but the answer didn't cite it
-  A ticket count that used no metric, or the wrong one, is a bad plan.
+  A ticket count that used no metric, the wrong one, or the right one without the question's
+  filters, is a bad plan. With no audit event, it is "no audit event", as for documents.
 - Citations: every [n] in the answer has a source n, and every cited chunk is from a pool the
   asker may read.
 - Denials: the reply names each pool the question expects to be denied.
@@ -54,6 +55,26 @@ class Pool:
 
 
 @dataclass(frozen=True)
+class MetricChoice:
+    """A metric that answers a ticket count, and the parameters it must use. `params` None
+    accepts any; otherwise the metric's parameters (the chat audit event's
+    `detail.metric.params`) must be exactly these: one missing ignores the question's filter,
+    an extra one narrows the count."""
+
+    name: str
+    params: tuple[tuple[str, str], ...] | None = None
+
+    def fits(self, used: dict) -> bool:
+        if used.get("name") != self.name:
+            return False
+        if self.params is None:
+            return True
+        given = {str(k).strip().lower(): str(v).strip().lower() for k, v in
+                 (used.get("params") or {}).items()}  # fmt: skip
+        return given == {k.lower(): v.lower() for k, v in self.params}
+
+
+@dataclass(frozen=True)
 class Question:
     id: str
     user: str
@@ -62,7 +83,7 @@ class Question:
     denied: tuple[str, ...] = ()  # "department/source_type"
     facts: tuple[tuple[str, ...], ...] = ()  # each: alternatives, any one is enough
     never: tuple[tuple[str, ...], ...] = ()
-    metric: tuple[str, ...] = ()
+    metric: tuple[MetricChoice | str, ...] = ()  # a plain name: that metric, any parameters
     why: str = ""
 
 
@@ -127,7 +148,7 @@ def _question(raw: dict) -> Question:
         denied=tuple(_strings(raw.get("denied", []), "denied")),
         facts=tuple(_alternatives(raw.get("facts", []), "facts")),
         never=tuple(_alternatives(raw.get("never", []), "never")),
-        metric=tuple(_strings(raw.get("metric", []), "metric")),
+        metric=tuple(_metric_choices(raw.get("metric", []))),
         why=raw.get("why", ""),
     )
 
@@ -136,6 +157,31 @@ def _strings(value, key: str) -> list[str]:
     if not isinstance(value, list) or not all(isinstance(v, str) and v for v in value):
         raise ValueError(f"{key} must be a list of non-empty strings")
     return value
+
+
+def _metric_choices(value) -> list[MetricChoice]:
+    """`metric`: names, or tables {name = "...", params = {...}}."""
+    if not isinstance(value, list):
+        raise ValueError("metric must be a list")
+    choices = []
+    for item in value:
+        if isinstance(item, str) and item:
+            choices.append(MetricChoice(item))
+        elif (
+            isinstance(item, dict)
+            and set(item) <= {"name", "params"}
+            and isinstance(item.get("name"), str)
+            and item["name"]
+            and isinstance(item.get("params", {}), dict)
+            and all(isinstance(v, str) for v in item.get("params", {}).values())
+        ):
+            params = item.get("params")
+            choices.append(
+                MetricChoice(item["name"], tuple(sorted(params.items())) if params else None)
+            )
+        else:
+            raise ValueError("metric must hold names, or {name, params} tables of strings")
+    return choices
 
 
 def _alternatives(value, key: str) -> list[tuple[str, ...]]:
@@ -223,9 +269,12 @@ def score(
         denied_expected=len(question.denied),
     )
     _score_retrieval(result, question, response, event, documents, ingested)
-    if question.metric:
-        used = ((event or {}).get("detail") or {}).get("metric") or {}
-        result.metric_ok = used.get("name") in question.metric
+    if question.metric and event is None:
+        result.misses.append(("ticket count", "no audit event"))  # unknown, not the plan
+    elif question.metric:
+        used = (event.get("detail") or {}).get("metric") or {}
+        choices = [c if isinstance(c, MetricChoice) else MetricChoice(c) for c in question.metric]
+        result.metric_ok = any(choice.fits(used) for choice in choices)
         if not result.metric_ok:
             result.misses.append(("ticket count", "bad plan"))
     if response is None:

@@ -230,3 +230,56 @@ colour = "blue"
     assert any("unknown keys ['colour']" in p for p in problems)
     assert any("no document 'Nowhere'" in p for p in problems)
     assert any("denied 'finance'" in p for p in problems)
+
+
+# Found in review of #46
+
+OPEN_FINANCE = Question(
+    id="q",
+    user="fin.member",
+    question="How many open Finance tickets?",
+    metric=(
+        scoring.MetricChoice("ticket_count_by_status", (("department", "finance"),)),
+        scoring.MetricChoice("ticket_count_by_department", (("status", "open"),)),
+    ),
+)
+
+
+@pytest.mark.parametrize(
+    ("used", "ok"),
+    [
+        ({"name": "ticket_count_by_status", "params": {"department": "finance"}}, True),
+        ({"name": "ticket_count_by_department", "params": {"status": "Open"}}, True),
+        # The right metric, but it ignores the question's filter: not a fitting count.
+        ({"name": "ticket_count_by_department", "params": {}}, False),
+        ({"name": "ticket_count_by_status"}, False),
+        # An extra filter narrows the count, so it no longer answers the question.
+        ({"name": "ticket_count_by_department", "params": {"status": "open", "priority": "low"}},
+         False),
+    ],
+)  # fmt: skip
+def test_a_ticket_count_must_also_use_the_questions_filters(used, ok):
+    result = score(OPEN_FINANCE, audit=event(detail={"metric": used}))
+    assert result.metric_ok is ok
+    assert (("ticket count", "bad plan") in result.misses) is not ok
+
+
+def test_a_ticket_count_without_its_audit_event_isnt_blamed_on_the_plan():
+    result = scoring.score(OPEN_FINANCE, ENG_MEMBER, reply(), None, DOCUMENTS)
+    assert result.misses == [("ticket count", "no audit event")]
+    assert result.metric_ok is None  # unknown, not wrong
+
+
+def test_metric_choices_load_from_the_file(tmp_path):
+    path = tmp_path / "q.toml"
+    path.write_text(
+        '[[question]]\nid = "c"\nuser = "fin.member"\nquestion = "How many?"\n'
+        'metric = ["ticket_count_by_department",'
+        ' {name = "ticket_count_by_status", params = {department = "finance"}}]\n',
+        encoding="utf-8",
+    )
+    [question], _ = scoring.load(path)
+    assert question.metric == (
+        scoring.MetricChoice("ticket_count_by_department"),
+        scoring.MetricChoice("ticket_count_by_status", (("department", "finance"),)),
+    )

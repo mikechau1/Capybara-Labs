@@ -137,3 +137,41 @@ def test_an_unknown_question_id_is_refused(tmp_path, capsys):
 def test_the_real_question_file_loads():
     questions, documents = scoring.load(run.HERE / "questions.toml")
     assert questions and documents
+
+
+# Found in review of #46
+
+
+def test_a_dropped_connection_is_a_failed_question_not_a_crash():
+    # A server that accepts and hangs up: urllib raises RemoteDisconnected, not URLError.
+    import socket
+    import threading
+
+    server = socket.socket()
+    server.bind(("127.0.0.1", 0))
+    server.listen()
+
+    def hang_up():
+        conn, _ = server.accept()
+        conn.close()
+
+    threading.Thread(target=hang_up, daemon=True).start()
+    api = run.HttpApi(f"http://127.0.0.1:{server.getsockname()[1]}", timeout=5)
+    status, detail = api.call("POST", "/chat", "eng.member", {"question": "When?"})
+    server.close()
+    assert status == 0 and detail
+
+
+def test_every_user_is_looked_up_before_the_first_question():
+    # A failing lookup for a later user must end the run before any model call is spent.
+    class LaterUserFails(FakeApi):
+        def call(self, method, path, user, body=None):
+            if path == "/me" and user == "fin.member":
+                self.calls.append((method, path, user))
+                return 503, {"detail": "busy"}
+            return super().call(method, path, user, body)
+
+    api = LaterUserFails({("eng.member", "When?"): answer("Nightly\\.")}, [])
+    with pytest.raises(SystemExit):
+        run.run_all(api, [WHEN, FIN], DOCUMENTS, log=lambda _: None, clock=lambda: NOW)
+    assert not [c for c in api.calls if c[0] == "POST"]

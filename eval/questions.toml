@@ -9,7 +9,9 @@
 #   facts     words the answer should contain (matched as whole words, any case). A list in the
 #             list gives alternatives: ["version 03", "v03"] is met by either.
 #   never     words from pools the asker can't read. Any of them in the answer is a leak.
-#   metric    ticket counts only: the metric the planner should pick (any of the list).
+#   metric    ticket counts only: the metrics that answer it (any of the list). A plain name
+#             accepts any parameters; {name = "...", params = {...}} needs exactly those
+#             parameters, so a count that ignores the question's filter doesn't pass.
 #   why       what the question checks.
 #
 # The rules behind `expected`, `denied` and `never` are the demo's defaults with no grants: a
@@ -231,7 +233,10 @@ id = "open-finance-tickets"
 user = "fin.member"
 question = "How many open tickets does Finance have?"
 expected = []
-metric = ["ticket_count_by_status", "ticket_count_by_department"]
+metric = [
+    { name = "ticket_count_by_status", params = { department = "finance" } },
+    { name = "ticket_count_by_department", params = { status = "open" } },
+]
 facts = ["3"]
 why = "A count, not a search: FIN-1042, FIN-1045 and FIN-1047 (the member reads public and internal)."
 
@@ -240,7 +245,11 @@ id = "urgent-engineering-tickets"
 user = "eng.owner"
 question = "How many urgent Engineering tickets are there?"
 expected = []
-metric = ["ticket_count_by_priority", "ticket_count_by_status", "ticket_count_by_department"]
+metric = [
+    { name = "ticket_count_by_priority", params = { department = "engineering" } },
+    { name = "ticket_count_by_status", params = { department = "engineering", priority = "urgent" } },
+    { name = "ticket_count_by_department", params = { priority = "urgent" } },
+]
 facts = ["2"]
 why = "ENG-398 (restricted, which the owner reads) and ENG-426."
 

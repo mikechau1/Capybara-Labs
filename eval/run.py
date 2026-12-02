@@ -24,6 +24,7 @@ chunk.
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import sys
 import time
@@ -64,8 +65,10 @@ class HttpApi:
                 return reply.status, _parse(reply.read())
         except urllib.error.HTTPError as error:
             return error.code, _parse(error.read())
-        except (urllib.error.URLError, TimeoutError) as error:
-            return 0, str(getattr(error, "reason", error))
+        except (OSError, http.client.HTTPException) as error:
+            # Unreachable, timed out, or the connection dropped mid-reply (RemoteDisconnected,
+            # IncompleteRead, a reset): one failed question, and the run goes on.
+            return 0, str(getattr(error, "reason", error)) or type(error).__name__
 
 
 def _parse(raw: bytes) -> Any:
@@ -87,11 +90,10 @@ def run_all(
     log=lambda line: print(line, file=sys.stderr),
     clock=lambda: datetime.now(UTC),
 ) -> list[scoring.Result]:
-    users: dict[str, dict] = {}
+    # Every asker first: a lookup that fails ends the run before any model call is spent.
+    users = {user: _me(api, user) for user in dict.fromkeys(q.user for q in questions)}
     results = []
     for number, question in enumerate(questions, 1):
-        if question.user not in users:
-            users[question.user] = _me(api, question.user)
         me = users[question.user]
         since = clock() - CLOCK_SLACK
         started = time.monotonic()
