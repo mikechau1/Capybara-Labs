@@ -53,6 +53,7 @@ pass its earlier turns as `history`.
 import logging
 import uuid
 from collections.abc import Iterable, Sequence
+from dataclasses import replace
 from datetime import datetime
 from itertools import zip_longest
 
@@ -78,6 +79,8 @@ from app.shared.types import Pool, Principal, Sensitivity, SourceType
 log = logging.getLogger(__name__)
 
 MAX_CHUNKS = 8  # chunks sent to the answer step, across all sub-queries
+# Ticket counts sent with them, one per department: at most half, so searches always have room.
+MAX_METRIC_SOURCES = MAX_CHUNKS // 2
 NO_ACCESS = (
     "You don't have access to the sources that could answer this question. They are listed below."
 )
@@ -102,7 +105,7 @@ def answer_question(
     planned = plan_question(
         llm, request.question, pools, metrics=metrics.descriptions(), deadline=deadline
     )
-    counted = _count(db, scope, planned.plan, now)
+    counted = _count(db, scope, planned.plan, now, deadline)
 
     suggested = suggested_pools(planned.plan, pools)
     if counted is not None:
@@ -121,7 +124,10 @@ def answer_question(
         if target is None or target
     ]
     metric_sources = counted.sources() if counted is not None else []
-    chunks = metric_sources + _merge(found)[: MAX_CHUNKS - len(metric_sources)]
+    chunks = metric_sources + _merge(found)[: max(0, MAX_CHUNKS - len(metric_sources))]
+    if counted is not None:
+        # The pools a count read are read whether or not the answer cites it.
+        searched |= frozenset().union(*(c.pools for c in counted.counts))
 
     event = {
         "question": request.question,
@@ -179,17 +185,31 @@ def answer_question(
     )
 
 
-def _count(db: Session, scope: Scope, plan: Plan, now: datetime | None) -> MetricResult | None:
-    """The plan's metric, counted over the user's scope, or None (no metric, or dropped)."""
+def _count(
+    db: Session, scope: Scope, plan: Plan, now: datetime | None, deadline: float | None
+) -> MetricResult | None:
+    """The plan's metric, counted over the user's scope, or None (no metric, or dropped). At
+    most MAX_METRIC_SOURCES departments are kept (in name order); the rest are dropped, and
+    logged, so the counts can't crowd the searches out."""
     if plan.metric is None:
         return None
     try:
-        return metrics.compute(db, scope, plan.metric, plan.metric_params, now=now)
+        counted = metrics.compute(
+            db, scope, plan.metric, plan.metric_params, now=now, deadline=deadline
+        )
     except MetricError as exc:  # fixed text, never a parameter value
         log.warning("metric dropped", extra={"reason": str(exc)})
+        return None
     except ConnectorError as exc:  # safe to show by contract (card M4-07)
         log.warning("metric dropped: the ticket system can't be read", extra={"reason": str(exc)})
-    return None
+        return None
+    if len(counted.counts) > MAX_METRIC_SOURCES:
+        log.warning(
+            "metric cut to the first departments",
+            extra={"departments": len(counted.counts), "kept": MAX_METRIC_SOURCES},
+        )
+        counted = replace(counted, counts=counted.counts[:MAX_METRIC_SOURCES])
+    return counted
 
 
 def _registered_pools(db: Session) -> tuple[dict[str, str], list[tuple[str, SourceType]]]:

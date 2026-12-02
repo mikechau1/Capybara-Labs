@@ -27,6 +27,7 @@ last sync. Raises MetricError for an unknown metric or bad parameters, and Conne
 """
 
 import re
+import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -40,7 +41,7 @@ from sqlalchemy.orm import Session
 from app.modules.policies.scope import Scope
 from app.modules.retrieval.gateway import RetrievedChunk
 from app.modules.sources.connectors.base import ConnectorError
-from app.modules.sources.connectors.tickets import STATUS_LABELS, Connect, connect_to
+from app.modules.sources.connectors.tickets import STATUS_LABELS, TEAM, Connect, connect_to
 from app.modules.sources.models import Department, Source
 from app.shared.types import SENSITIVITY_RANK, Pool, Sensitivity, SourceType
 
@@ -53,6 +54,7 @@ STATUS_FILTERS: dict[str, tuple[str, ...]] = {
     "done": ("resolved", "closed"),
 }
 MAX_DAYS = 365
+QUERY_TIMEOUT_SECONDS = 5.0  # longest the counting queries may run, whatever the deadline
 METRIC_ID_PREFIX = "metric:"  # chunk and document ids of metric sources start with this
 
 
@@ -178,10 +180,16 @@ def parse(name: str, params: Mapping[str, str]) -> tuple[Metric, _Params]:
     metric = METRICS.get(name) if isinstance(name, str) else None
     if metric is None:
         raise MetricError("there is no such metric")
+    invalid = MetricError(f"the parameters for {metric.name} are not valid")
     try:
-        return metric, metric.params.model_validate(dict(params))
-    except (ValidationError, TypeError):
-        raise MetricError(f"the parameters for {metric.name} are not valid") from None
+        # Names as a model writes them ("Department ") are the names here; two that become the
+        # same name are refused rather than one silently winning.
+        keys = {key.strip().lower(): value for key, value in params.items()}
+        if len(keys) != len(params):
+            raise invalid
+        return metric, metric.params.model_validate(keys)
+    except (ValidationError, TypeError, AttributeError):
+        raise invalid from None
 
 
 # Results
@@ -288,8 +296,13 @@ def compute(
     *,
     now: datetime | None = None,
     connect: Connect | None = None,
+    deadline: float | None = None,
 ) -> MetricResult:
-    """Run one metric for the user whose scope this is. See the module docstring."""
+    """Run one metric for the user whose scope this is. See the module docstring.
+
+    `deadline` is the request's (a `time.monotonic()` value): the counting queries are cut off
+    by then, and at most QUERY_TIMEOUT_SECONDS, so a slow ticket system can't hold a chat
+    request past its deadline."""
     if not isinstance(scope, Scope):  # the same guard as the gateway: never a hand-made list
         raise TypeError("compute needs a Scope from policies.service.scope_for")
     metric, checked = parse(name, params)
@@ -324,16 +337,24 @@ def compute(
     to_count = {d: by_department[d] for d in sorted(by_department) if readable[d]}
     if to_count:
         connect = connect or _default_connect()
+        timeout = _time_left(deadline)
         try:
             with connect() as tickets:
+                tickets.execute(
+                    text("SELECT set_config('statement_timeout', :ms, true)"),
+                    {"ms": str(int(timeout * 1000))},
+                )
                 for department, department_sources in to_count.items():
-                    tally: dict[str, int] = {}
+                    # Ticket id -> group: a ticket two sources of the department both read
+                    # (the same team registered twice) is counted once.
+                    found: dict[str, str] = {}
                     for source in department_sources:
-                        found = _count(
+                        found |= _tickets(
                             tickets, metric, checked, source, readable[department], window
                         )
-                        for group, number in found:
-                            tally[group] = tally.get(group, 0) + number
+                    tally: dict[str, int] = {}
+                    for group in found.values():
+                        tally[group] = tally.get(group, 0) + 1
                     counts.append(
                         DepartmentCount(
                             department=department,
@@ -356,6 +377,16 @@ def compute(
     )
 
 
+def _time_left(deadline: float | None) -> float:
+    """Seconds the counting queries may take: QUERY_TIMEOUT_SECONDS, or less by the deadline."""
+    if deadline is None:
+        return QUERY_TIMEOUT_SECONDS
+    left = deadline - time.monotonic()
+    if left <= 0.05:
+        raise ConnectorError("no time was left to count tickets")
+    return min(QUERY_TIMEOUT_SECONDS, left)
+
+
 def _default_connect() -> Connect:
     from app.config import get_settings
 
@@ -366,18 +397,23 @@ def _default_connect() -> Connect:
 _GROUP_SQL = {"status": "status", "priority": "priority", None: "'total'"}
 
 
-def _count(
+def _tickets(
     tickets: Connection,
     metric: Metric,
     params: _Params,
     source: Source,
     levels: tuple[Sensitivity, ...],
     window: tuple[datetime, datetime] | None,
-) -> list[tuple[str, int]]:
-    """(group, count) for one tickets source's team, counting only tickets at `levels`."""
+) -> dict[str, str]:
+    """{ticket id: group} for one tickets source's team, only tickets at `levels`.
+
+    A source ingestion would refuse (no team, a team with no tickets at all, card M4-07) is
+    refused here too: a misconfigured source must not be reported as zero tickets."""
     team = (source.config or {}).get("department")
-    if not isinstance(team, str):
-        return []  # a source ingestion can't read either (card M4-07 refuses it there)
+    if not isinstance(team, str) or not TEAM.fullmatch(team):
+        raise ConnectorError(f"tickets source {source.name!r} has no valid team setting")
+    if not tickets.scalar(_TEAM_EXISTS, {"team": team}):
+        raise ConnectorError(f"the ticket system has no tickets for {source.name!r}'s team")
     where = [
         "department = :team",
         # The ticket's level as ingestion derives it: its label, else the source default, else
@@ -403,10 +439,13 @@ def _count(
         values["since"], values["until"] = window
     group = _GROUP_SQL[metric.group_by]
     sql = text(
-        f"SELECT {group} AS grp, count(*) AS n FROM ticketing.tickets "  # noqa: S608 - fixed parts
-        f"WHERE {' AND '.join(where)} GROUP BY grp"
+        f"SELECT id, {group} AS grp FROM ticketing.tickets "  # noqa: S608 - fixed parts
+        f"WHERE {' AND '.join(where)}"
     )
-    return [(row.grp, int(row.n)) for row in tickets.execute(sql, values)]
+    return {row.id: row.grp for row in tickets.execute(sql, values)}
+
+
+_TEAM_EXISTS = text("SELECT EXISTS (SELECT 1 FROM ticketing.tickets WHERE department = :team)")
 
 
 def _ordered(metric: Metric, tally: Mapping[str, int]) -> tuple[tuple[str, int], ...]:

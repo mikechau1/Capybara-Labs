@@ -10,6 +10,7 @@ out by hand, not by asking `resolve_scope`:
 """
 
 import logging
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -403,3 +404,123 @@ def test_a_metric_naming_a_department_brings_its_denial_even_if_the_searches_don
         ("finance", SourceType.TICKETS)
     ]
     assert "Total: 3." in plain_text(response.answer)  # public Finance tickets, said so
+
+
+# Found in review of #41
+
+
+def test_parameter_names_are_read_the_way_a_model_writes_them():
+    _, parsed = parse("ticket_count_by_status", {" Department ": "finance", "PRIORITY": "high"})
+    assert (parsed.department, parsed.priority) == ("finance", "high")
+    with pytest.raises(MetricError):  # two spellings of one name: refused, not one winning
+        parse("ticket_count_by_status", {"status": "open", "Status": "closed"})
+
+
+@pytest.mark.parametrize("config", [{}, {"department": 7}, {"department": "fiance"}])
+def test_a_misconfigured_tickets_source_is_an_error_not_a_zero(company, config):
+    source = company.scalar(select(Source).where(Source.name == "finance-tickets"))
+    source.config = config
+    company.flush()
+    with pytest.raises(ConnectorError):
+        count_for(company, "fin.member", "ticket_count_by_status", department="finance")
+
+
+def test_a_team_read_by_two_sources_of_a_department_is_counted_once(company):
+    from tests import factories as make
+
+    twin = make.source(company, "finance", SourceType.TICKETS, name="finance-tickets-archive")
+    twin.config = {"department": "finance"}
+    company.flush()
+    result = count_for(company, "fin.owner", "ticket_count_by_status", department="finance")
+    assert result.counts[0].total == 9
+
+
+def test_the_counting_queries_stop_at_the_deadline(company):
+    import time
+
+    with pytest.raises(ConnectorError, match="no time was left"):
+        compute(
+            company,
+            scope_for(company, DEV_USERS["fin.member"]),
+            "ticket_count_by_status",
+            {},
+            deadline=time.monotonic() - 1,
+        )
+
+
+def test_a_slow_ticket_system_is_cut_off_by_the_statement_timeout(company):
+    import time
+    from contextlib import contextmanager
+
+    from sqlalchemy import event
+
+    from app.modules.sources.connectors.tickets import connect_to
+
+    def slow(conn, cursor, statement, parameters, context, executemany):
+        # Every counting query takes two seconds.
+        slowed = statement.replace(
+            "FROM ticketing.tickets WHERE",
+            "FROM ticketing.tickets WHERE pg_sleep(2) IS NOT NULL AND",
+        )
+        return slowed, parameters
+
+    base = connect_to(company.get_bind().engine.url.render_as_string(hide_password=False))
+
+    @contextmanager
+    def connect():
+        with base() as conn:
+            event.listen(conn, "before_cursor_execute", slow, retval=True)
+            yield conn
+
+    started = time.monotonic()
+    with pytest.raises(ConnectorError, match="ticket system failed"):
+        compute(
+            company,
+            scope_for(company, DEV_USERS["fin.member"]),
+            "ticket_count_by_status",
+            {},
+            connect=connect,
+            deadline=time.monotonic() + 0.5,
+        )
+    assert time.monotonic() - started < 1.9
+
+
+def test_counts_crowd_out_neither_the_cap_nor_the_searches(ingested, monkeypatch):
+    real = metrics.compute
+
+    def many_departments(*args, **kwargs):
+        result = real(*args, **kwargs)
+        [count] = result.counts[:1]
+        clones = tuple(
+            replace(count, department=f"dept-{i:02d}", department_name=f"Dept {i}")
+            for i in range(11)
+        )
+        return replace(result, counts=clones)
+
+    monkeypatch.setattr(metrics, "compute", many_departments)
+    llm = Counting("ticket_count_by_department", {})
+    ask(ingested, "fin.member", llm, question="How many finance tickets are open?")
+    [answer_call] = [c for c in llm.calls if c.operation == "answer"]
+    chunks = answer_call.arguments["chunks"]
+    counts = [c for c in chunks if c.chunk_id.startswith(METRIC_ID_PREFIX)]
+    assert len(chunks) <= pipeline.MAX_CHUNKS
+    assert len(counts) == pipeline.MAX_METRIC_SOURCES
+    assert len(chunks) > len(counts)  # searches still have room
+
+
+def test_a_count_the_model_saw_is_audited_even_when_the_answer_fails(ingested):
+    from app.modules.chat.pipeline import ChatFailed
+    from app.modules.llm.base import LLMUnavailable
+
+    class FailingAnswer(Counting):
+        def answer(self, *args, **kwargs):
+            raise LLMUnavailable("down")
+
+    llm = FailingAnswer("ticket_count_by_status", {"department": "finance"})
+    with pytest.raises(ChatFailed):  # the searches cover only Discord; only the count reads tickets
+        ask(ingested, "fin.owner", llm, question="What was said on discord about it?")
+    searched = {
+        (p["department"], p["source_type"], p["sensitivity"])
+        for p in the_chat_event(ingested).pools_searched
+    }
+    assert ("finance", "tickets", "restricted") in searched
