@@ -43,6 +43,16 @@ Other rules for the ingestion pipeline (card M2-04):
   plainto_tsquery('english', ...).
 
 Only the ingestion pipeline writes chunks, and only the retrieval module reads them.
+
+Row-level security (card ST-01, migration 0007): to the API's database role, chunks are
+invisible unless the transaction declared their pool (the retrieval gateway does) or switched
+on chunk maintenance. Code that writes chunks, or checks which embedder made them, calls
+`allow_chunk_maintenance(db)` first in each transaction, or `keep_chunk_maintenance(db)` once
+for a session that commits as it goes: PostgreSQL applies the read rule to an UPDATE's or
+DELETE's WHERE clause too, so without it a re-chunk would delete nothing and then fail on the
+(document_id, position) constraint. tests/test_boundaries.py checks that every module using
+Chunk outside retrieval calls one of them. Row security protects reads only: a write with no
+WHERE on chunk columns (`DELETE FROM chunks`) still reaches every row, as before.
 """
 
 import uuid
@@ -62,11 +72,12 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    event,
     text,
 )
 from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR
 from sqlalchemy.ext.mutable import MutableDict
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from app.db import Base, Timestamps, enum_column
 from app.shared.types import Sensitivity, SourceType
@@ -76,6 +87,38 @@ from app.shared.types import Sensitivity, SourceType
 EMBEDDING_DIMENSIONS = 384
 
 SYNC_STATUSES = ("never", "ok", "running", "failed")
+
+
+_MAINTENANCE_ON = text("SELECT set_config('app.chunk_maintenance', 'on', true)")
+
+
+def allow_chunk_maintenance(db: Session) -> None:
+    """Lets this transaction see every chunk, for writing them (see the module docstring).
+    Transaction-local: it ends at the next commit (see `keep_chunk_maintenance`). Never from a
+    request that answers a user; their reads go through the retrieval gateway, which switches
+    it off for its own query anyway."""
+    db.execute(_MAINTENANCE_ON)
+
+
+def keep_chunk_maintenance(db: Session) -> None:
+    """`allow_chunk_maintenance` now and at the start of every later transaction of this
+    session: for code that commits more than once, such as ingestion committing per item.
+    It lasts until `stop_chunk_maintenance(db)`, or for the rest of the session's life.
+    Calling it again on the same session changes nothing."""
+    allow_chunk_maintenance(db)
+    event.listen(db, "after_begin", _switch_on)  # SQLAlchemy ignores a repeat of the same one
+
+
+def stop_chunk_maintenance(db: Session) -> None:
+    """Undoes `keep_chunk_maintenance` from the session's next transaction on, whoever kept
+    it: there is one per session, not a count. (The current transaction keeps the setting
+    until it ends.)"""
+    if event.contains(db, "after_begin", _switch_on):
+        event.remove(db, "after_begin", _switch_on)
+
+
+def _switch_on(session: Session, transaction: Any, connection: Any) -> None:
+    connection.execute(_MAINTENANCE_ON)
 
 
 def _uuid_pk() -> Mapped[uuid.UUID]:

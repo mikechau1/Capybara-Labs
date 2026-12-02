@@ -47,7 +47,13 @@ from sqlalchemy.orm import Session
 from app.db import get_engine
 from app.modules.sources import chunking
 from app.modules.sources.connectors.base import Connector, ConnectorError, SourceItem
-from app.modules.sources.models import Chunk, Document, Source
+from app.modules.sources.models import (
+    Chunk,
+    Document,
+    Source,
+    keep_chunk_maintenance,
+    stop_chunk_maintenance,
+)
 from app.shared.embeddings import Embedder, get_embedder
 from app.shared.types import Sensitivity, SourceType
 
@@ -188,7 +194,11 @@ def ingest_source(
     lock_key = _lock_key(source.id)
     if not db.scalar(text("SELECT pg_try_advisory_lock(:k)"), {"k": lock_key}):
         raise SourceBusy(f"source {source.name!r} is already being ingested")
+    # Under row-level security (card ST-01) the API's role sees no chunks otherwise: every
+    # stored document would look unchunked, and re-chunking it would fail on the
+    # (document_id, position) constraint. On for every commit of the run, off after it.
     try:
+        keep_chunk_maintenance(db)
         settings = _cursor_settings(source, embedder)
         cursor = None if full else _read_cursor(source.sync_cursor, settings)
         report.full = cursor is None
@@ -217,6 +227,8 @@ def ingest_source(
         except Exception:  # noqa: BLE001 - don't hide the run's own error; a lost connection
             # releases the lock anyway.
             log.warning("could not release the source lock", extra={"source": report.source})
+        # After the commit above, so no transaction of this session still has maintenance on.
+        stop_chunk_maintenance(db)
 
 
 def _run(
