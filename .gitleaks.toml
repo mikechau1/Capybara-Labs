@@ -1,0 +1,10 @@
+# Secrets scan (card M5-03): gitleaks' own rules, run by the `secrets` job in ci.yml.
+# Never allowlist a real secret here: remove it from the repo and rotate it instead.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Streamlit widget keys in UI tests (key=\"approve-until-r1\") are names, not secrets"
+paths = ['''^ui/tests/.*\.py$''']
+regexTarget = "line"
+regexes = ['''\bkey="[a-z0-9-]+"''']

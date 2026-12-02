@@ -36,6 +36,8 @@ class Settings(BaseSettings):
     # Per request to the provider. One question makes two calls, each retried once (card M3-01).
     # At most 14: the worst case is 4 x timeout + 1 s, which must stay under the UI's 60 s.
     llm_timeout_seconds: float = Field(default=8.0, gt=0, le=14, allow_inf_nan=False)
+    # Questions each user may ask per minute (card M5-03, chat/rate_limit.py); 0 turns it off.
+    chat_rate_limit_per_minute: int = Field(default=10, ge=0)
     # Discord connector (card M4-09). The token is a password: only ever from the environment,
     # never stored in a source's config. Sources that replay a saved copy don't need it.
     discord_bot_token: str = Field(default="", repr=False)

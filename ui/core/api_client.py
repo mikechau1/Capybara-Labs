@@ -4,20 +4,32 @@ Pages call `get` and `post` with a path such as "/grants". Do not add per-featur
 keep feature code in your own page or component so teammates do not collide in this file.
 """
 
+import uuid
 from typing import Any
 
 import httpx
 
 from core import auth, config
 
+# Every call sends a new ID in this header (card M5-03). The API puts it on every log line it
+# writes for the call and on any audit event, and answers with it, so an error a user reports
+# by its reference can be found in the API's logs.
+REQUEST_ID_HEADER = "X-Request-ID"
+
 
 class ApiError(Exception):
     def __init__(
-        self, status_code: int, detail: str, code: str = "", errors: object = None
+        self,
+        status_code: int,
+        detail: str,
+        code: str = "",
+        errors: object = None,
+        request_id: str = "",
     ) -> None:
         super().__init__(detail)
         self.status_code = status_code  # 0 means the API could not be reached
         self.detail = detail
+        self.request_id = request_id  # the call's X-Request-ID: shown as a reference
         # The API's stable word for the error, such as "token_expired" (api/app/shared/errors.py).
         # Empty when the API couldn't be reached or didn't answer in its own error shape.
         self.code = code
@@ -46,14 +58,17 @@ def post(path: str, json: dict[str, Any] | None = None) -> Any:
 
 
 def _request(method: str, path: str, **kwargs: Any) -> Any:
-    # TODO(M5-03): send a request ID header so one request can be traced end to end.
     url = f"{config.API_BASE_URL}/api/v1{path}"
+    request_id = uuid.uuid4().hex
+    headers = {**auth.auth_headers(), REQUEST_ID_HEADER: request_id}
     try:
         response = httpx.request(
-            method, url, headers=auth.auth_headers(), timeout=config.API_TIMEOUT_SECONDS, **kwargs
+            method, url, headers=headers, timeout=config.API_TIMEOUT_SECONDS, **kwargs
         )
     except httpx.HTTPError as exc:
-        raise ApiError(0, f"Cannot reach the API at {config.API_BASE_URL} ({exc}).") from exc
+        raise ApiError(
+            0, f"Cannot reach the API at {config.API_BASE_URL} ({exc}).", request_id=request_id
+        ) from exc
 
     if response.is_error:
         try:
@@ -61,11 +76,12 @@ def _request(method: str, path: str, **kwargs: Any) -> Any:
         except ValueError:
             body = None
         if not isinstance(body, dict):
-            raise ApiError(response.status_code, response.text)
+            raise ApiError(response.status_code, response.text, request_id=request_id)
         raise ApiError(
             response.status_code,
             str(body.get("detail", response.text)),
             str(body.get("code", "")),
             body.get("errors"),
+            request_id=request_id,
         )
     return response.json()

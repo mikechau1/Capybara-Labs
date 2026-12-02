@@ -45,7 +45,9 @@ def pytest_configure(config):
 
 
 def _test_settings() -> Settings:
-    return Settings(environment="test", auth_mode="dev")
+    # No chat rate limit (card M5-03): it is kept per process, and the test run asks far more
+    # than a user may in a minute. tests/test_operations.py tests the limit with its own.
+    return Settings(environment="test", auth_mode="dev", chat_rate_limit_per_minute=0)
 
 
 @pytest.fixture
