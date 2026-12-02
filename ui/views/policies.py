@@ -69,6 +69,9 @@ def describe_grant(grant: dict, owning_department: str) -> str:
     return f"{who} can read {what} labelled {level} or below{until}."
 
 
+TOO_SOON = "That day ends in under 5 minutes (UTC), so a grant can't end then: pick a later day."
+
+
 def earliest_day(now: datetime) -> date:
     """The first day whose end (23:59:59 UTC) the API accepts: at least EXPIRY_MARGIN away.
     The UTC date, not the server's local one, since that is when the day ends."""
@@ -177,7 +180,12 @@ def _create_form(department: str) -> None:
             st.caption("A restricted grant must end.")
         if not forever:
             now = _now()
-            first, last = earliest_day(now), latest_day(now)
+            # The picker's minimum is fixed when the form first opens. If it moved past the
+            # chosen day (that UTC day ending while the form is open), Streamlit would quietly
+            # swap the chosen day for the default, a month later, and send that. The real check
+            # is below, against the earliest day now.
+            first = st.session_state.setdefault("grant_until_min", earliest_day(now))
+            last = latest_day(now)
             day = st.date_input(
                 "Until (end of that day, UTC)",
                 value=min(first + timedelta(days=DEFAULT_DAYS), last),
@@ -186,6 +194,8 @@ def _create_form(department: str) -> None:
                 key="grant_until",
             )
             body["expires_at"] = _end_of(day).isoformat()
+            if day < earliest_day(now):
+                problem = problem or TOO_SOON
         # Until the form describes a grant the API would accept, say what's missing instead of
         # a sentence about some other grant (an empty user ID would read as everyone's).
         st.info(problem or describe_grant(body, department), icon=":material/visibility:")

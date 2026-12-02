@@ -373,3 +373,22 @@ def test_a_refused_revoke_shows_the_apis_reason(monkeypatch):
     at.button(key="revoke_yes_a").click().run()
     assert reason in texts(at)
     assert "permission to view" not in texts(at)
+
+
+def test_a_day_that_ends_while_the_form_is_open_is_refused_not_swapped(monkeypatch):
+    # #34 review: the owner picks the earliest day at 23:54 UTC and clicks Create at 23:56.
+    # By then that day ends in under 5 minutes. The page must refuse it and say so, not send
+    # the picker's default (a month later) because the minimum moved past the chosen day.
+    clock = {"now": datetime(2026, 12, 1, 23, 54, tzinfo=UTC)}
+    monkeypatch.setattr(policies, "_now", lambda: clock["now"])
+    api = FakeApi([])
+    at = run(monkeypatch, api)
+    at.date_input(key="grant_until").set_value(date(2026, 12, 1))
+    at.run()
+    assert at.info[0].value.endswith("until 1 December 2026.")
+
+    clock["now"] = datetime(2026, 12, 1, 23, 56, tzinfo=UTC)
+    at.button(key="grant_create").click().run()
+    assert api.posts() == []
+    assert at.date_input(key="grant_until").value == date(2026, 12, 1)  # still what they chose
+    assert any("pick a later day" in e.value for e in at.error)
