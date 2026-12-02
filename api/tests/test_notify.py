@@ -4,6 +4,7 @@ Discord is never called: the sender is replaced, except in the sender's own test
 a local HTTP server.
 """
 
+import io
 import json
 import logging
 import threading
@@ -208,6 +209,32 @@ def test_the_message_fits_discord_even_at_the_longest():
 )
 def test_only_discord_webhook_addresses_are_accepted(url, ok):
     assert valid_webhook_url(url) is ok
+
+
+def test_a_stored_address_with_stray_spaces_is_sent_as_checked():
+    sender = Posted()
+    notifier = DiscordWebhookNotifier({"finance": f"  {FINANCE_HOOK}\n"}, send=sender)
+    notifier.notify_department_owners("finance", notice())
+    assert [url for url, _ in sender.calls] == [FINANCE_HOOK]
+
+
+def test_an_error_response_is_closed(monkeypatch):
+    closed = []
+
+    class Body(io.BytesIO):
+        def close(self):
+            closed.append(True)
+            super().close()
+
+    kept = []  # a live reference (a traceback, a logger) would otherwise keep it open
+
+    def refuse(request, timeout):
+        kept.append(urllib.error.HTTPError(request.full_url, 404, "Not Found", {}, Body(b"{}")))
+        raise kept[-1]
+
+    monkeypatch.setattr(discord_webhook.urllib.request, "urlopen", refuse)
+    assert send_json(FINANCE_HOOK, {"content": "x"}) == 404
+    assert closed
 
 
 def test_the_notifier_never_raises(caplog):

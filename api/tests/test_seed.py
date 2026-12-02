@@ -144,9 +144,9 @@ def _counts(db: Session) -> tuple[int, int]:
     )
 
 
-def test_seed_registers_both_departments_and_a_docs_and_discord_source_each(db: Session):
+def test_seed_registers_both_departments_and_a_docs_discord_and_tickets_source_each(db: Session):
     result = seed(db)
-    assert (result.departments_added, result.sources_added, result.sources_updated) == (2, 4, 0)
+    assert (result.departments_added, result.sources_added, result.sources_updated) == (2, 6, 0)
     assert {d.id: d.name for d in db.scalars(select(Department))} == DEPARTMENTS
     rows = {s.name: s for s in db.scalars(select(Source))}
     for spec in SOURCES:
@@ -201,6 +201,6 @@ def test_the_command_saves_and_says_what_to_run_next(db: Session, monkeypatch, c
     monkeypatch.setattr(app_db, "get_engine", lambda: db.connection())
     seed_module.main()
     out = capsys.readouterr().out
-    assert "2 departments and 4 sources added" in out
+    assert "2 departments and 6 sources added" in out
     assert "python -m app.modules.sources.cli --all" in out
-    assert _counts(db) == (2, 4)
+    assert _counts(db) == (2, 6)

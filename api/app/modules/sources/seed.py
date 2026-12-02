@@ -3,9 +3,10 @@
 Run with:   python -m app.modules.sources.seed
 then:       python -m app.modules.sources.cli --all     (ingestion, cards M2-04 and M2-05)
 
-`seed` registers the two departments, and per department one docs source and one Discord
-source. It doesn't load the documents: ingestion reads them from where each source points, so
-seeded data goes through the same path, and gets the same labels, as real data.
+`seed` registers the two departments, and per department one docs source, one Discord source
+and one tickets source. It doesn't load the documents: ingestion reads them from where each
+source points, so seeded data goes through the same path, and gets the same labels, as real
+data.
 
 Safe to run again. It adds what is missing, puts back a seed source's settings (its folder, or
 its Discord channels), and changes nothing else. A source with a seed name but another
@@ -25,6 +26,10 @@ Discord seed sources (card M4-09) replay `seed/discord/demo-server.json`, a save
 demo server, so the demo needs no bot token. `DISCORD_CHANNELS` says which channels each
 department's source reads, by name; their IDs come from that file. Their canaries are listed in
 `seed/INVENTORY.md` too, with the item's document ID. See docs/discord-setup.md.
+
+Tickets seed sources (card M4-07) read the mock ticketing system, a database of its own loaded
+from `seed/tickets/` (see the README there), each its own team's tickets. Their canaries are
+listed in `seed/INVENTORY.md` with the ticket's ID.
 
 Paths are relative to the repo root. The API image holds only `api/`, so ingestion in
 Docker needs `seed/` mounted at the same relative place (cards M2-04 and M2-05).
@@ -108,11 +113,23 @@ def _discord_source(department_id: str) -> SeedSource:
     )
 
 
+def _tickets_source(department_id: str) -> SeedSource:
+    # The mock ticket system's team names match the department ids (seed/tickets/tickets.sql).
+    return SeedSource(
+        f"{department_id}-tickets",
+        department_id,
+        SourceType.TICKETS,
+        {"department": department_id},
+    )
+
+
 SOURCES = [
     _docs_source("engineering"),
     _docs_source("finance"),
     _discord_source("engineering"),
     _discord_source("finance"),
+    _tickets_source("engineering"),
+    _tickets_source("finance"),
 ]
 
 

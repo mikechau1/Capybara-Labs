@@ -117,7 +117,7 @@ def leaks_and_misses(
 
 
 def test_the_inventory_has_canaries_for_every_source_type_in_the_seed():
-    assert {c.source_type for c in CANARIES} >= {SourceType.DOCS, SourceType.DISCORD}
+    assert {c.source_type for c in CANARIES} == set(SourceType)
     assert len({c.canary for c in CANARIES}) == len(CANARIES)
 
 
