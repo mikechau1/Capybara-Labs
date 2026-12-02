@@ -100,7 +100,8 @@ To return the demo to its starting state first (card M5-04), run the reset befor
 commands:
 
 ```bash
-docker compose run --rm migrate python -m app.modules.sources.reset --drop capybara
+rm -f seed/docs/engineering/public/engineering-offsite.md   # the demo's scene 4 file, if left over
+docker compose run --rm --build migrate python -m app.modules.sources.reset --drop capybara
 ```
 
 It drops the app's database and creates it again, empty, at the latest migration:

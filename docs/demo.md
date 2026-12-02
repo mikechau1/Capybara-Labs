@@ -31,7 +31,6 @@ see docs/embeddings.md):
 ```bash
 export AUTH_MODE=dev EMBEDDER=local LLM_PROVIDER=claude_code LLM_MODEL=sonnet
 export DATABASE_URL=postgresql+psycopg://capybara_api:capybara_api@localhost:5432/capybara
-export MIGRATION_DATABASE_URL=postgresql+psycopg://capybara:capybara@localhost:5432/capybara
 export TICKETS_DATABASE_URL=postgresql+psycopg://tickets_reader:tickets_reader@localhost:5432/ticketing
 uvicorn app.main:app --port 8000
 ```
@@ -45,7 +44,7 @@ AUTH_MODE=dev API_BASE_URL=http://localhost:8000 streamlit run app.py
 Notes:
 - **The model:** the laptop must be logged in to Claude Code (`claude` once, then `/login`). Close any interactive Claude Code session on the same login while the demo runs (docs/llm-provider.md).
 - **Dev mode:** it lets you switch users from the sidebar's **Dev login** list in one click, which keeps the demo moving. To show single sign-on as well, open with one Keycloak login (README, "With single sign-on"), then switch to the dev-mode tab.
-- **Check:** `curl localhost:8000/ready` should say `"status":"ready"`.
+- **Check:** `curl localhost:8000/health` should say `{"status":"ok"}`. Once card M5-03 (#53) is in, `curl localhost:8000/ready` should say `"status":"ready"`: it also checks the database and Keycloak.
 
 ### 2. Reset to the starting state
 
@@ -54,17 +53,21 @@ seconds.
 
 ```bash
 rm -f ../seed/docs/engineering/public/engineering-offsite.md   # scene 4's file, if left over
-python -m app.modules.sources.reset --drop capybara
+# The owner's login, for this command only: the API itself never gets it (card M3-07).
+MIGRATION_DATABASE_URL=postgresql+psycopg://capybara:capybara@localhost:5432/capybara \
+    python -m app.modules.sources.reset --drop capybara
 python -m app.modules.sources.seed
 python -m app.modules.sources.cli --all
 ```
 
 Reset recreates the app's database, empty, at the latest migration. Grants and the audit log
 can't be deleted row by row, by design. The API can stay running: it reconnects on its own.
-Under Compose, the same three steps are:
+Under Compose, the same steps are, from the repo root (`--build` picks up a reset tool newer
+than your images):
 
 ```bash
-docker compose run --rm migrate python -m app.modules.sources.reset --drop capybara
+rm -f seed/docs/engineering/public/engineering-offsite.md   # scene 4's file, if left over
+docker compose run --rm --build migrate python -m app.modules.sources.reset --drop capybara
 docker compose run --rm api python -m app.modules.sources.seed
 docker compose run --rm api python -m app.modules.sources.cli --all
 ```
@@ -167,7 +170,8 @@ only the admin sees everything."
 
 ## After the demo
 
-Run the reset again (section 2). It also removes the scene 4 file, if you ran its fallback.
+- Run the reset again (section 2). Its first line removes the scene 4 file, if you ran its fallback.
+- If you ran scene 4 on the live Discord server, delete the `Engineering offsite` thread there. The reset can't: after it, `discord connect` and ingest would bring the thread straight back, and the next demo's scene 4 would be answered before **Sync now**.
 
 ## Timings from the rehearsal
 

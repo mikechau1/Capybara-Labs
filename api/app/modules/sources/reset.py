@@ -2,7 +2,7 @@
 
 Run with the database owner's login, which only the `migrate` service has (card M3-07):
 
-    docker compose run --rm migrate python -m app.modules.sources.reset --drop capybara
+    docker compose run --rm --build migrate python -m app.modules.sources.reset --drop capybara
 
 then load the company again, as on a new stack (card M2-06):
 
@@ -32,7 +32,14 @@ Guards, all checked before anything is dropped:
 - `--drop <name>` must name the database in MIGRATION_DATABASE_URL;
 - never the server's own databases (`postgres`, `template0`, `template1`);
 - the login must be able to create databases, and own this one or be a superuser. A login that
-  could drop it but not create it again would lose the demo.
+  could drop it but not create it again would lose the demo;
+- a login that isn't a superuser must also be able to end other logins' connections
+  (pg_signal_backend, for `WITH (FORCE)`) and create the `vector` extension (migration 0001),
+  or the reset would fail part way.
+
+If something fails after the drop (creating the database, or a migration), ResetIncomplete
+says so, and that running the reset again finishes it: reset starts by dropping whatever is
+there. The command exits 2 then, and 1 when it refused before dropping anything.
 """
 
 import argparse
@@ -42,7 +49,7 @@ from pathlib import Path
 from alembic import command
 from alembic.config import Config
 from sqlalchemy import Connection, create_engine, make_url, text
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import OperationalError, SQLAlchemyError
 
 from app.config import get_settings
 
@@ -52,6 +59,11 @@ SERVER_DATABASES = frozenset({"postgres", "template0", "template1"})
 
 class ResetError(Exception):
     """Reset refused, or the database server couldn't be reached. Nothing was dropped."""
+
+
+class ResetIncomplete(Exception):
+    """The database was dropped, then creating it again or migrating it failed. Running the
+    reset again finishes it."""
 
 
 def _check_rights(conn: Connection, name: str) -> None:
@@ -73,13 +85,33 @@ def _check_rights(conn: Connection, name: str) -> None:
             f"The database {name!r} belongs to {owner!r}, not to {login!r}. Reset with the "
             "owner's login (MIGRATION_DATABASE_URL)."
         )
+    if superuser:
+        return
+    if not conn.scalar(text("SELECT pg_has_role(current_user, 'pg_signal_backend', 'MEMBER')")):
+        raise ResetError(
+            f"The login {login!r} can't end other logins' connections (pg_signal_backend), so "
+            f"dropping {name!r} while the API is connected would fail part way. Reset as a "
+            "superuser, or grant it pg_signal_backend."
+        )
+    trusted = conn.scalar(
+        text(
+            "SELECT coalesce(bool_or(trusted), false) FROM pg_available_extension_versions "
+            "WHERE name = 'vector'"
+        )
+    )
+    if not trusted:
+        raise ResetError(
+            f"The login {login!r} isn't a superuser and the vector extension isn't trusted, so "
+            f"the first migration couldn't run after dropping {name!r}. Reset as a superuser."
+        )
 
 
 def reset(owner_url: str, confirm: str) -> None:
     """Drop the database `owner_url` names and create it again at the latest migration.
 
     `confirm` must be that database's name. Raises ResetError, having dropped nothing, when a
-    guard refuses or the server can't be reached."""
+    guard refuses, the server can't be reached or the drop itself fails; ResetIncomplete when
+    something fails after the drop."""
     url = make_url(owner_url)
     name = url.database
     if not name:
@@ -98,16 +130,42 @@ def reset(owner_url: str, confirm: str) -> None:
         connect_args={"connect_timeout": 10},
     )
     try:
-        with server.connect() as conn:
+        try:
+            conn = server.connect()
+        except OperationalError as exc:
+            raise ResetError(f"Couldn't reach the database server: {exc.orig}") from exc
+        with conn:
             _check_rights(conn, name)
             quoted = conn.dialect.identifier_preparer.quote_identifier(name)
-            conn.execute(text(f"DROP DATABASE IF EXISTS {quoted} WITH (FORCE)"))
-            conn.execute(text(f"CREATE DATABASE {quoted}"))
-    except OperationalError as exc:
-        raise ResetError(f"Couldn't reach the database server: {exc.orig}") from exc
+            try:
+                conn.execute(text(f"DROP DATABASE IF EXISTS {quoted} WITH (FORCE)"))
+            except SQLAlchemyError as exc:
+                raise ResetError(
+                    f"Dropping {name!r} failed ({type(exc.orig).__name__}); nothing was dropped."
+                ) from exc
+            # From here on the demo database is gone: any failure must say so.
+            try:
+                conn.execute(text(f"CREATE DATABASE {quoted}"))
+            except Exception as exc:
+                raise ResetIncomplete(
+                    f"{name!r} was dropped, but creating it again failed "
+                    f"({type(exc).__name__}). Run the reset again once the cause is fixed."
+                ) from exc
     finally:
         server.dispose()
 
+    try:
+        _migrate(owner_url)
+    except Exception as exc:
+        raise ResetIncomplete(
+            f"{name!r} was dropped and created again, but the migrations failed "
+            f"({type(exc).__name__}), so it has no tables. Run the reset again once the cause "
+            "is fixed."
+        ) from exc
+
+
+def _migrate(owner_url: str) -> None:
+    """The new, empty database at the latest migration."""
     config = Config(str(API_ROOT / "alembic.ini"))
     config.set_main_option("script_location", str(API_ROOT / "migrations"))
     config.attributes["database_url"] = owner_url
@@ -141,6 +199,9 @@ def main(argv: list[str] | None = None) -> int:
     except ResetError as exc:
         print(f"Reset refused: {exc}", file=sys.stderr)
         return 1
+    except ResetIncomplete as exc:
+        print(f"Reset failed part way: {exc}", file=sys.stderr)
+        return 2
     print(
         f"Reset done: {args.drop!r} is empty, at the latest migration. Next: "
         "python -m app.modules.sources.seed, then python -m app.modules.sources.cli --all"

@@ -242,3 +242,47 @@ def test_the_command_resets_and_says_what_comes_next(demo, monkeypatch, capsys):
     assert "python -m app.modules.sources.seed" in out
     assert "python -m app.modules.sources.cli --all" in out
     assert _counts(demo)["grants"] == 0
+
+
+# Found in review of #54
+
+
+def test_a_failure_after_the_drop_says_the_database_was_dropped(demo, monkeypatch):
+    # Before: an error after DROP was reported as "Reset refused ... nothing was dropped", or
+    # escaped as a raw traceback, while the demo database was gone or empty.
+    def migrations_fail(url: str) -> None:
+        raise RuntimeError("alembic failed")
+
+    monkeypatch.setattr(reset_module, "_migrate", migrations_fail)
+    with pytest.raises(reset_module.ResetIncomplete, match="was dropped") as failed:
+        reset(_url(demo), confirm=demo.database)
+    assert not isinstance(failed.value, ResetError)  # not "nothing was dropped"
+
+
+def test_the_command_reports_a_failure_after_the_drop_without_a_traceback(
+    demo, monkeypatch, capsys
+):
+    settings = Settings(migration_database_url=_url(demo))
+    monkeypatch.setattr(reset_module, "get_settings", lambda: settings)
+
+    def migrations_fail(url: str) -> None:
+        raise RuntimeError("alembic failed")
+
+    monkeypatch.setattr(reset_module, "_migrate", migrations_fail)
+    assert reset_module.main(["--drop", demo.database]) == 2
+    err = capsys.readouterr().err
+    assert f"{demo.database!r} was dropped" in err and "Run the reset again" in err
+    assert "Traceback" not in err and "refused" not in err
+
+
+def test_an_owner_that_cannot_end_other_connections_is_refused_before_dropping(server, probe):
+    # DROP ... WITH (FORCE) ends the API's connections, which a non-superuser may do only as a
+    # member of pg_signal_backend. Without it, the drop would fail part way.
+    with server.connect() as conn:
+        conn.execute(text(f'ALTER ROLE "{PROBE}" CREATEDB'))
+        conn.execute(text(f'ALTER DATABASE "{probe.database}" OWNER TO "{PROBE}"'))
+
+    with pytest.raises(ResetError, match="can't end other logins' connections"):
+        reset(_url(probe), confirm=probe.database)
+
+    assert _counts(_as_owner(probe)) == UNTOUCHED
