@@ -472,9 +472,10 @@ PROVIDER_PACKAGES = {
     # would skip the prompt fencing and the reply parsers (card M3-02).
     "app.modules.llm.claude_code",
 }
-# Model CLIs run as a command. A string whose first word is one of these names (any folder, with
-# or without .exe / .cmd / .bat), or that names their npm package, is how a subprocess call would
-# start one, outside the llm module and the settings class.
+# Model CLIs run as a command. A string that is one of these names alone (any folder, with or
+# without .exe / .cmd / .bat), or one followed by a flag ("claude -p ...") or codex's "exec", or
+# that names their npm package, is how a subprocess call would start one, outside the llm module
+# and the settings class. Text that only starts with the name ("Claude is thinking") is not.
 PROVIDER_COMMANDS = {"claude", "codex"}
 PROVIDER_CLI_PACKAGES = ("@anthropic-ai/claude-code", "@openai/codex")
 
@@ -488,7 +489,9 @@ def _starts_a_model_cli(text: str) -> bool:
     name = re.split(r"[\\/]", words[0])[-1].lower()
     for suffix in (".exe", ".cmd", ".bat"):
         name = name.removesuffix(suffix)
-    return name in PROVIDER_COMMANDS
+    if name not in PROVIDER_COMMANDS:
+        return False
+    return len(words) == 1 or words[1].startswith("-") or (name, words[1]) == ("codex", "exec")
 
 
 PROVIDER_PREFIXES = ("langchain",)  # langchain, langchain_core, langchain_openai, ...
@@ -534,6 +537,9 @@ LLM_CONNECTION_SETTINGS = {
     # Claude Code's command and plan token (card M3-02): either one lets code run the model.
     "claude_code_command",
     "claude_code_oauth_token",
+    # The per-step models (#31 follow-up), like llm_model.
+    "llm_plan_model",
+    "llm_answer_model",
 }
 
 
@@ -648,6 +654,13 @@ def provider_imports(source: str, settings_file: bool = False) -> list[str]:
                 for a in node.names
                 if node.module in _LOADER_MODULES and a.name == "import_module" and a.asname
             ]
+        elif isinstance(node, ast.ImportFrom) and node.level > 0:
+            # A relative import can't be resolved without the file's package, so the adapter
+            # is matched by its own module name (#31 review): `from ..llm.claude_code import
+            # run_headless`, `from ..llm import claude_code`.
+            module = node.module or ""
+            names = [module] + [f"{module}.{a.name}".lstrip(".") for a in node.names]
+            found += [n for n in names if n.rpartition(".")[2] == "claude_code"]
         elif isinstance(node, ast.Call):
             qualified = _qualified(node.func, modules, functions)
             called = qualified.rpartition(".")[2]
@@ -759,6 +772,12 @@ def provider_imports(source: str, settings_file: bool = False) -> list[str]:
         "CMD = 'claude.exe'",
         "CMD = 'C:\\\\tools\\\\claude.cmd'",
         "import subprocess\nsubprocess.run(['npx', '@anthropic-ai/claude-code', '-p', q])",
+        # Relative imports of the adapter (#31 review).
+        "from ..llm.claude_code import run_headless",
+        "from ..llm import claude_code",
+        "from ...modules.llm.claude_code import ClaudeCodeLLM",
+        "CMD = 'claude --print'",
+        "CMD = 'codex exec'",
     ],
 )
 def test_the_boundary_check_catches(source):
@@ -785,6 +804,12 @@ def test_the_boundary_check_catches(source):
         "TITLE = 'Ask Claude about your company'",  # the name in text is fine; only a command
         "NOTE = 'claudette is a name'",
         "from app.modules.llm.claude_code_notes import X",  # a different module
+        # Text that starts with the name is not a command (#31 review).
+        "CAPTION = 'Claude is thinking…'",
+        'def f():\n    """Claude answers from the sources it is given."""',
+        "NOTE = 'Codex and Claude are model CLIs'",
+        "from ..llm.claude_code_notes import X",
+        "from ..llm import get_llm",
     ],
 )
 def test_the_boundary_check_allows(source):
