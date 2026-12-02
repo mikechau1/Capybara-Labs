@@ -52,8 +52,9 @@ sub-query that named no department records only where the chunks sent came from 
 
 Conversations (card M3-06, chat/conversations.py): the request's conversation is continued, or
 a new one started (also when the user's access changed since it began: then it is closed). Its
-earlier turns go to the answer step as `history`. The planner sees only one question, so a
-follow-up ("and for engineering?") is planned together with the previous question. The question
+earlier turns go to the answer step as `history`, and its earlier questions to the planner,
+which uses them only for a question that can't stand alone ("and for engineering?"): an
+unrelated question is planned, and denied, by its own words (chat/planner.py). The question
 and the answer shown are stored with the audit event, in the same commit.
 """
 
@@ -69,14 +70,9 @@ from app.modules.audit.schemas import AuditEventCreate, ChunkRef
 from app.modules.audit.writer import record
 from app.modules.chat.answering import answer_from_chunks
 from app.modules.chat.conversations import add_turn, earlier_turns, open_conversation
-from app.modules.chat.planner import (
-    MAX_QUESTION_CHARS,
-    describe_pools,
-    plan_question,
-    suggested_pools,
-)
+from app.modules.chat.planner import describe_pools, plan_question, suggested_pools
 from app.modules.chat.schemas import ChatRequest, ChatResponse, DeniedPool
-from app.modules.llm.base import LLM, LLMError, Plan, SubQuery, Turn
+from app.modules.llm.base import LLM, LLMError, Plan, SubQuery
 from app.modules.policies.scope import Scope
 from app.modules.policies.service import scope_for
 from app.modules.retrieval import metrics
@@ -119,10 +115,11 @@ def answer_question(
     pools = describe_pools(*_registered_pools(db))
     planned = plan_question(
         llm,
-        _planning_question(request.question, history),
+        request.question,
         pools,
         metrics=metrics.descriptions(),
         deadline=deadline,
+        earlier=[turn.text for turn in history if turn.role == "user"],
     )
     counted = _count(db, scope, principal.department, planned.plan, now, deadline)
 
@@ -229,17 +226,6 @@ def answer_question(
     _audit(db, principal, scope, event, cited, counted, detail | {"status": status})
     db.commit()
     return response
-
-
-def _planning_question(question: str, history: list[Turn]) -> str:
-    """The question for the planner: with the previous question in front, so a follow-up such
-    as "and for engineering?" is planned with what it follows. Alone if together they'd be
-    longer than the planner takes."""
-    previous = next((t.text for t in reversed(history) if t.role == "user"), None)
-    if previous is None:
-        return question
-    combined = f"{previous}\n{question}"
-    return combined if len(combined) <= MAX_QUESTION_CHARS else question
 
 
 def _count(

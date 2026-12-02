@@ -40,7 +40,7 @@ test: a stub keeps every call it receives).
 
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import TypeVar
 
 from app.config import Settings
@@ -103,10 +103,14 @@ class RetryingLLM:
         metrics: dict[str, str],
         *,
         deadline: float | None = None,
+        earlier: Sequence[str] = (),
     ) -> Plan:
+        more = {"earlier": earlier} if earlier else {}  # see LLM.plan
         return self._call(
             "plan",
-            lambda: self.inner.plan(question, pool_descriptions, metrics, deadline=deadline),
+            lambda: self.inner.plan(
+                question, pool_descriptions, metrics, deadline=deadline, **more
+            ),
             deadline,
         )
 

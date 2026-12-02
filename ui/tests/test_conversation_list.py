@@ -183,3 +183,18 @@ def test_a_conversation_that_leaves_the_list_takes_its_answers_off_the_page(monk
     assert at.session_state["conversation_id"] is None
     assert "Nightly at 02:00 UTC" not in _shown(at)
     assert CLOSED in " ".join(c.value for c in at.sidebar.caption)
+
+
+def test_new_conversation_clears_the_page_at_once(monkeypatch):
+    # #35 review: chat.py had already read the old turns when the button changed the state,
+    # so they stayed on the page until the next click.
+    monkeypatch.setattr(api_client, "_request", FakeApi())
+    at = AppTest.from_function(_page, kwargs={"me": ME}).run()
+    at.sidebar.button(key="conv-c1").click().run()
+    assert "Nightly at 02:00 UTC" in _shown(at)
+
+    [new] = [b for b in at.sidebar.button if b.label == "New conversation"]
+    new.click().run()
+    assert not at.exception
+    assert at.session_state["conversation_id"] is None
+    assert "Nightly at 02:00 UTC" not in _shown(at)

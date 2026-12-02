@@ -61,7 +61,7 @@ import subprocess
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 from pydantic import SecretStr
@@ -253,9 +253,10 @@ class ClaudeCodeLLM:
         metrics: dict[str, str],
         *,
         deadline: float | None = None,
+        earlier: Sequence[str] = (),
     ) -> Plan:
         reply = self._call(
-            "plan", plan_prompt(question, pool_descriptions, metrics), Plan, deadline
+            "plan", plan_prompt(question, pool_descriptions, metrics, earlier), Plan, deadline
         )
         return parse_plan(reply, pool_descriptions)
 
