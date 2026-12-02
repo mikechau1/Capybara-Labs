@@ -283,3 +283,70 @@ def test_metric_choices_load_from_the_file(tmp_path):
         scoring.MetricChoice("ticket_count_by_department"),
         scoring.MetricChoice("ticket_count_by_status", (("department", "finance"),)),
     )
+
+
+# Follow-ups from the review of #46
+
+
+def test_brackets_in_code_are_not_citations():
+    # As the answer step writes it: inline code and a code block, unescaped, with one source.
+    answer = "Read `rows[2]` first [1]\\.\n\n```python\nx = items[3]\n```\n\nThen stop\\."
+    result = score(response=reply(answer=answer), audit=event())
+    assert result.citation_problems == []
+    assert scoring.markers(answer) == [1]
+
+
+def test_a_marker_after_an_escaped_backslash_is_still_a_marker():
+    assert scoring.markers("C:\\\\[2]") == [2]  # the text "C:\" then the marker [2]
+    assert scoring.markers("\\[2\\]") == []  # brackets the model wrote: escaped, not a marker
+
+
+def test_words_are_matched_as_the_answer_step_writes_them():
+    # Word joiners around "@" and after ":", a line-break mark, a backtick written &#96;.
+    answer = (
+        "Mail ops\u2060\\@\u2060northwind\\-hosting\\.co\\\nor see flag\\:\u2060V03 "
+        "and &#96;code&#96;\\."
+    )
+    text = scoring.plain(answer)
+    assert scoring.mentions(text, ("ops@northwind-hosting.co",))
+    assert scoring.mentions(text, ("flag:V03",))
+    assert "hosting.co\nor see" in text  # the mark is gone, the line break stays
+    assert "`code`" in text
+
+
+def test_code_is_read_as_it_is():
+    # Code isn't escaped by the answer step, so a backslash in it is the code's own.
+    answer = 'Run `copy C:\\x\\_y` then\\:\n\n```\nprint("a\\_b")\n```'
+    text = scoring.plain(answer)
+    assert "copy C:\\x\\_y" in text and 'print("a\\_b")' in text
+    assert "then:" in text  # the text around it is still unescaped
+
+
+def test_the_cited_share_leaves_out_failed_requests():
+    answered = score(response=reply(), audit=event())
+    failed = score(response=None, audit=event(), error="503 busy")
+    summary = scoring.summarize([answered, failed])
+    assert summary["cited"] == (1, 1)  # the failed one isn't a missed citation
+    assert summary["recall"] == (2, 2)  # but its retrieval still counts
+
+
+def test_free_text_cannot_break_the_report_tables():
+    failed = score(response=None, audit=None, error="422 [{'loc': 'a|b'},\n {'msg': 'x'}]")
+    text = scoring.report(scoring.summarize([failed]), [failed], label="two\nlines | here")
+    row = next(line for line in text.splitlines() if line.startswith("| q | eng.member | error"))
+    assert row.count(" | ") == 3  # four cells, the "|" inside escaped
+    assert "a\\|b" in row
+    assert text.splitlines()[0] == "# Retrieval check: two lines \\| here"
+
+
+def test_empty_params_means_a_count_with_no_filter(tmp_path):
+    path = tmp_path / "q.toml"
+    path.write_text(
+        '[[question]]\nid = "c"\nuser = "fin.member"\nquestion = "How many in all?"\n'
+        'metric = [{name = "ticket_count_by_department", params = {}}]\n',
+        encoding="utf-8",
+    )
+    [question], _ = scoring.load(path)
+    [choice] = question.metric
+    assert choice.fits({"name": "ticket_count_by_department", "params": {}})
+    assert not choice.fits({"name": "ticket_count_by_department", "params": {"status": "open"}})
