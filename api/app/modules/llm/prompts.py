@@ -28,6 +28,13 @@ only real sources are cited and nothing in the answer is live, and the model has
 Only what the model needs is sent per chunk: its number, title, department, source type and
 text. Not its link, id or sensitivity.
 
+Answer rule 7 tells the model every source was checked against the asker's access (the scope
+check runs before the model sees anything). Without it, a manager was refused their own
+"Restricted: managers and owners only" document (M5-01 baseline). It deliberately says nothing
+about labels quoted inside a source: access is checked per item, so a "Restricted" paragraph
+pasted into a public channel is still public there, and the model's own caution stays the last
+line against repeating it (#50 review).
+
 History is sent as plain text. Assistant turns hold the stored answer (the markdown
 `CheckedAnswer.text`), sent without its [n] markers: those pointed at that answer's sources,
 not this one's, and a model would happily reuse them. User turns are sent as typed, only
@@ -60,8 +67,7 @@ example [1] or [2][3]. Cite only numbers that appear in the sources, and never i
 backticks.
 6. Be concise. Answer in the language of the question.
 7. Every source was checked against this employee's access before it reached you: they may \
-read all of them. A label inside a source, such as "Restricted" or "managers only", describes \
-the document. It is not a reason to hold back what the source says.
+read all of them.
 
 Reply with one JSON object and nothing else:
 {"text": "<your answer, with [n] citations>", "cited": [<the source numbers you cited>]}"""
