@@ -86,6 +86,24 @@ pip install -e ".[dev]"
 AUTH_MODE=dev streamlit run app.py
 ```
 
+### Loading company data
+
+With the stack running, register the demo company's sources (card M2-06), then ingest them (cards M2-04, M2-05, M4-07, M4-09):
+
+```bash
+docker compose run --rm api python -m app.modules.sources.seed
+docker compose run --rm api python -m app.modules.sources.cli --all
+```
+
+- Ingestion reads every registered source and fills the search tables. The seed docs come from `seed/docs/`, which Compose mounts into the API container.
+- The demo's Discord sources replay a saved copy of the demo server (`seed/discord/`), so no bot token is needed. To connect a live server, see [docs/discord-setup.md](docs/discord-setup.md).
+- The tickets sources read a mock ticketing system, a database of its own that the `db` service creates from `seed/tickets/` on a new volume. On an older volume, add it once with `docker compose up -d db`, then `docker compose exec db sh /docker-entrypoint-initdb.d/02-ticketing.sh`. See [seed/tickets/README.md](seed/tickets/README.md).
+- `--source finance-docs` runs one source; `--full` ignores the stored cursor and fetches everything again.
+- It prints one line per source and exits 1 if any failed. Running it again reads only files that changed.
+- Later sources are registered on the Sources page (card M4-10).
+
+Without Docker, run the same commands from `api/` with your virtual environment active. Set `DATABASE_URL` to `postgresql+psycopg://capybara:capybara@localhost:5432/capybara`, and `EMBEDDER=fake` unless you installed the `embeddings` extra.
+
 ### Checks
 
 Lint from the repo root, with a virtual environment from above activated. Then run `pytest` inside `api/` and `ui/`.
@@ -116,7 +134,7 @@ ruff check . && ruff format --check .
 | `modules/policies/scope.py` | Who may read which pools | M2-02 |
 | `modules/policies/router.py` | Grants API; access requests API | M4-01; M4-04 |
 | `modules/sources/connectors/` | `docs.py`, `tickets.py`, `discord.py` | M2-05, M4-07, M4-09 |
-| `modules/sources/pipeline.py`, `cli.py` | Ingestion pipeline and command | M2-04 |
+| `modules/sources/pipeline.py`, `chunking.py`, `cli.py` | Ingestion pipeline, chunking and command | M2-04 |
 | `modules/sources/router.py` | Sources list, Sync now | M4-10 |
 | `modules/retrieval/gateway.py` | The only reader of chunks | M2-07 |
 | `modules/llm/` | Model interface, stub, provider adapter | M3-01, M3-02 |
