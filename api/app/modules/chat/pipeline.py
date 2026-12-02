@@ -60,7 +60,6 @@ and the answer shown are stored with the audit event, in the same commit.
 
 import logging
 from collections.abc import Iterable, Sequence
-from dataclasses import replace
 from datetime import datetime
 from itertools import zip_longest
 
@@ -122,7 +121,7 @@ def answer_question(
         deadline=deadline,
         earlier=[turn.text for turn in history if turn.role == "user"],
     )
-    counted = _count(db, scope, planned.plan, now, deadline)
+    counted = _count(db, scope, principal.department, planned.plan, now, deadline)
 
     suggested = suggested_pools(planned.plan, pools)
     if counted is not None:
@@ -230,16 +229,29 @@ def answer_question(
 
 
 def _count(
-    db: Session, scope: Scope, plan: Plan, now: datetime | None, deadline: float | None
+    db: Session,
+    scope: Scope,
+    department: str,
+    plan: Plan,
+    now: datetime | None,
+    deadline: float | None,
 ) -> MetricResult | None:
     """The plan's metric, counted over the user's scope, or None (no metric, or dropped). At
-    most MAX_METRIC_SOURCES departments are kept (in name order); the rest are dropped, and
-    logged, so the counts can't crowd the searches out."""
+    most MAX_METRIC_SOURCES departments are counted, so the counts can't crowd the searches
+    out: the asker's own first, then by name. The rest aren't queried, and each count's text
+    names them, so the model knows the list is partial (retrieval.metrics.compute)."""
     if plan.metric is None:
         return None
     try:
         counted = metrics.compute(
-            db, scope, plan.metric, plan.metric_params, now=now, deadline=deadline
+            db,
+            scope,
+            plan.metric,
+            plan.metric_params,
+            now=now,
+            deadline=deadline,
+            max_departments=MAX_METRIC_SOURCES,
+            prefer=department,
         )
     except MetricError as exc:  # fixed text, never a parameter value
         log.warning("metric dropped", extra={"reason": str(exc)})
@@ -247,12 +259,11 @@ def _count(
     except ConnectorError as exc:  # safe to show by contract (card M4-07)
         log.warning("metric dropped: the ticket system can't be read", extra={"reason": str(exc)})
         return None
-    if len(counted.counts) > MAX_METRIC_SOURCES:
-        log.warning(
-            "metric cut to the first departments",
-            extra={"departments": len(counted.counts), "kept": MAX_METRIC_SOURCES},
+    if counted.omitted:
+        log.info(
+            "metric limited to the first departments",
+            extra={"counted": len(counted.counts), "omitted": len(counted.omitted)},
         )
-        counted = replace(counted, counts=counted.counts[:MAX_METRIC_SOURCES])
     return counted
 
 
