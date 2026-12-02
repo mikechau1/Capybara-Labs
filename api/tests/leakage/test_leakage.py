@@ -15,8 +15,8 @@ copied into the expectation:
 
 The grant cases add the pools each grant should open, also written out by hand.
 
-Not here yet: the end-to-end variant (the chat pipeline with a stub LLM that echoes its
-context), which needs the chat endpoint (card M3-05). TODO(M3-05): add it.
+The end-to-end variant (the chat pipeline with a stub LLM that echoes its context) is
+test_chat_leakage.py (card M3-05).
 """
 
 import re

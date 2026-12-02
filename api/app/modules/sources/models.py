@@ -94,6 +94,10 @@ class Department(Timestamps, Base):
 
     id: Mapped[str] = mapped_column(String(50), primary_key=True)  # e.g. "engineering"
     name: Mapped[str] = mapped_column(String(100))  # e.g. "Engineering"
+    # The Discord webhook of the department's approvals channel, where its owners hear about new
+    # access requests (card M4-06). A password in effect: whoever has it can post there. Never
+    # returned by the API or logged; set with `python -m app.modules.notify.discord_webhook`.
+    owner_webhook_url: Mapped[str | None] = mapped_column(Text)
 
 
 class Source(Timestamps, Base):
