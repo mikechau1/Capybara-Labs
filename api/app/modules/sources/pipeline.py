@@ -92,6 +92,7 @@ class IngestReport:
     removed: int = 0
     skipped: int = 0
     error: str | None = None  # set when the run failed (run_all reports instead of raising)
+    busy: bool = False  # run_all only: another run of this source was going, so it was left alone
 
     @property
     def ok(self) -> bool:
@@ -100,6 +101,8 @@ class IngestReport:
     def summary(self) -> str:
         if self.error:
             return f"{self.source}: failed: {self.error}"
+        if self.busy:
+            return f"{self.source}: skipped, it is already being synced"
         kind = "full" if self.full else "incremental"
         return (
             f"{self.source}: {kind} run, {self.seen} items seen: {self.added} added, "
@@ -147,21 +150,29 @@ def run_ingest(source_name: str, *, full: bool = False) -> IngestReport:
             raise UnknownSource(f"no source named {source_name!r} (registered: {names})")
         try:
             connector = connector_for(source)
-        except IngestError as exc:
-            _set_status(db, source, "failed", error=str(exc))
+        except Exception as exc:
+            # Any reason counts (a bad config, a Discord replay file that's missing): the
+            # Sources page must show the source as failed, with a message safe to show.
+            _set_status(db, source, "failed", error=safe_error(exc))
             db.commit()
             raise
         return ingest_source(db, source, connector, full=full)
 
 
 def run_all(*, full: bool = False) -> list[IngestReport]:
-    """Ingest every registered source, in name order. One failing source doesn't stop the rest."""
+    """Ingest every registered source, in name order. One failing source doesn't stop the rest.
+
+    A source that is already being ingested (a "Sync now" still going when the scheduler comes
+    round) is skipped, not failed: it is being brought up to date anyway.
+    """
     with open_session() as db:
         names = list(db.scalars(select(Source.name).order_by(Source.name)))
     reports = []
     for name in names:
         try:
             reports.append(run_ingest(name, full=full))
+        except SourceBusy:
+            reports.append(IngestReport(source=name, busy=True))
         except Exception as exc:  # noqa: BLE001 - reported per source; the others still run
             reports.append(IngestReport(source=name, error=safe_error(exc)))
     return reports
@@ -537,6 +548,25 @@ def safe_error(exc: BaseException) -> str:
 def _lock_key(source_id: uuid.UUID) -> int:
     """A 64-bit advisory lock key for one source."""
     return int.from_bytes(source_id.bytes[:8], "big", signed=True)
+
+
+def ingesting_now(db: Session, source_ids: list[uuid.UUID]) -> set[uuid.UUID]:
+    """Which of these sources some process is ingesting right now, in this database.
+
+    Read from the source locks themselves (pg_locks), not from `last_sync_status`: a run that
+    was killed leaves its status at "running", but its lock goes with its connection.
+    PostgreSQL shows a 64-bit lock key as two 32-bit halves, `classid` (high) and `objid` (low).
+    """
+    held = set(
+        db.scalars(
+            text(
+                "SELECT (classid::bigint << 32) | objid::bigint FROM pg_locks "
+                "WHERE locktype = 'advisory' AND objsubid = 1 AND granted "
+                "AND database = (SELECT oid FROM pg_database WHERE datname = current_database())"
+            )
+        )
+    )
+    return {source_id for source_id in source_ids if _lock_key(source_id) in held}
 
 
 _COUNTS = ("seen", "added", "rechunked", "updated", "unchanged", "removed", "skipped")
