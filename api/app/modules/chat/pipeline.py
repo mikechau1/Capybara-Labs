@@ -43,10 +43,12 @@ can offer "Request access", M4-05); "nothing_found" otherwise.
 
 Audit (step 6). Every request that reached retrieval writes one "chat" event: the question,
 the pools searched, denied and used, the chunks retrieved and cited, and the grants the answer
-relied on. It is committed with the request; if writing it fails, the request fails. If anything
-fails after retrieval, the event is still written (status "failed", and `error`: the error's
-type only; LLMOutOfTime means the model was never called, as no time was left) before the
-error is returned, because the chunks may have reached the model. Its departments
+relied on. It is committed with the request; if writing it fails, the request fails. If the
+answer step fails, the event is still written (status "failed", and `error`: the error's type
+only; LLMOutOfTime means the model was never called, as no time was left) before the error is
+returned, because the chunks may have reached the model. Then a broad sub-query's pools are
+recorded only if the model was called. If that record can't be written either, the answer's
+error is still the one raised, and the audit failure is logged. Its departments
 are the asker's plus those of the pools searched and used, never one that was only denied; a
 sub-query that named no department records only where the chunks sent came from (`_searched`).
 
@@ -77,7 +79,7 @@ from app.modules.chat.planner import (
     suggested_pools,
 )
 from app.modules.chat.schemas import ChatRequest, ChatResponse, DeniedPool
-from app.modules.llm.base import LLM, LLMError, Plan, SubQuery, Turn
+from app.modules.llm.base import LLM, LLMError, LLMOutOfTime, Plan, SubQuery, Turn
 from app.modules.policies.scope import Scope
 from app.modules.policies.service import scope_for
 from app.modules.retrieval import metrics
@@ -147,9 +149,11 @@ def answer_question(
     chunks = metric_sources + _merge(found)[: max(0, MAX_CHUNKS - len(metric_sources))]
     sent = [c for c in chunks if c not in metric_sources]  # the chunks the model is given
     searched, searched_broadly = _searched(scope, runs, sent)
+    # The pools a count read are read whether or not the answer cites it.
+    counted_pools: frozenset[Pool] = frozenset()
     if counted is not None:
-        # The pools a count read are read whether or not the answer cites it.
-        searched |= frozenset().union(*(c.pools for c in counted.counts))
+        counted_pools = frozenset().union(*(c.pools for c in counted.counts))
+    searched |= counted_pools
 
     event = {
         "question": request.question,
@@ -194,17 +198,31 @@ def answer_question(
             # The chunks may have reached the model: keep a record, whatever failed, then fail
             # the request. `error` tells a call that failed from one never made (no time left).
             failed = detail | {"status": "failed", "error": _error(exc)}
+            failed_event = event
+            if isinstance(exc, LLMOutOfTime):
+                # The model was never called, so no chunk reached it: a broad sub-query records
+                # nothing, as when it finds nothing (#45 review). Named and counted pools stay.
+                named, _ = _searched(scope, runs, [])
+                failed_event = event | {
+                    "pools_searched": sorted(named | counted_pools, key=_pool_order)
+                }
             just_started = conversation.message_count == 0
             if just_started:  # deleted below, so the event can't point at it
                 del failed["conversation_id"]
-            _audit(db, principal, scope, event, [], counted, failed)
-            if just_started:  # don't leave an empty conversation behind
-                db.delete(conversation)
-            db.commit()
+            try:
+                _audit(db, principal, scope, failed_event, [], counted, failed)
+                if just_started:  # don't leave an empty conversation behind
+                    db.delete(conversation)
+                db.commit()
+            except Exception as audit_exc:  # noqa: BLE001 - logged; the answer's error is raised
+                # Writing the record failed too (the connection dropped during the model call,
+                # say). The answer's failure is still what the caller hears about (#45 review).
+                db.rollback()
+                log.error("failed chat could not be audited", extra={"error": _error(audit_exc)})
             log.warning("chat answer failed", extra={"error": type(exc).__name__})
             if isinstance(exc, LLMError):
                 raise ChatFailed from None
-            raise
+            raise exc
         status, text, sources, cited = (
             checked.status,
             checked.text,

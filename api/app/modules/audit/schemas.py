@@ -89,7 +89,10 @@ class AuditEventCreate(BaseModel):
     user_role: Role
     user_is_admin: bool = False
     question: str | None = None
-    pools_searched: list[Pool] = []  # the user's pools the search actually ran over
+    # The user's pools the search ran over. A chat sub-query that named no department records only
+    # the pools its chunks sent to the model came from; detail.pools_searched_broadly says how
+    # many it searched (card M3-05).
+    pools_searched: list[Pool] = []
     pools_denied: list[Pool] = []  # pools the plan suggested but the user cannot read
     pools_used: list[Pool] = []  # pools of the chunks the answer was built from
     chunks_retrieved: list[ChunkRef] = []

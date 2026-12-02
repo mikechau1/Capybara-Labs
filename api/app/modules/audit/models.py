@@ -13,7 +13,9 @@ decision; it would have to run as the owner and record an event of its own).
 
 `departments` lists the departments an event concerns: those of the pools searched and used,
 plus any named explicitly, but not pools that were only denied, so a planner's guess never
-shows a question to another department's owner. The audit page (card M4-03) shows owners only
+shows a question to another department's owner. A chat question that named no department
+records as searched only the pools whose chunks reached the model (card M3-05), so it reaches
+only the owners whose data it read. The audit page (card M4-03) shows owners only
 events touching their department.
 Questions are stored as asked and may be sensitive; only admins and the owners of the
 departments involved may read them (M4-03).

@@ -125,7 +125,7 @@ def event_row(event: dict) -> dict:
         "Event": EVENT_WORDS.get(event["type"], event["type"]),
         "User": f"{event['user_id']} ({who})",
         "Question": event.get("question") or "",
-        "Searched": _pools(event.get("pools_searched", [])),
+        "Searched": _searched(event),
         "Used": _pools(event.get("pools_used", [])),
         "Denied": _pools(event.get("pools_denied", [])),
         "Cited": _documents(event.get("chunks_cited", []), titles),
@@ -176,6 +176,18 @@ def _value(value: object) -> str:
     """A detail's value as text: strings as they are, anything else (numbers, flags, nested
     objects such as M4-08's metric) as JSON rather than Python's repr."""
     return value if isinstance(value, str) else json.dumps(value)
+
+
+def _searched(event: dict) -> str:
+    """The pools searched. A question that named no department searched widely but records only
+    where the chunks sent to the model came from (card M3-05), so say how wide, or an empty cell
+    would read as "nothing was searched"."""
+    named = _pools(event.get("pools_searched", []))
+    broadly = (event.get("detail") or {}).get("pools_searched_broadly")
+    if not isinstance(broadly, int) or broadly <= 0:
+        return named
+    wide = f"a broad search over {broadly} {'pool' if broadly == 1 else 'pools'}"
+    return f"{named}; {wide}" if named else wide
 
 
 def _pools(pools: list[dict]) -> str:
