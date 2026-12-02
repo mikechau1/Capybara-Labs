@@ -1,0 +1,672 @@
+{
+  "format": "capybara-discord-snapshot",
+  "version": 1,
+  "recorded_at": "2026-11-13T09:00:00.000000+00:00",
+  "source": "Hand-written edge cases for tests (card M4-09).",
+  "guild": {
+    "id": "1303000000000000001",
+    "name": "Edge cases"
+  },
+  "channels": [
+    {
+      "id": "1566376250572931127",
+      "type": 0,
+      "guild_id": "1303000000000000001",
+      "name": "text",
+      "position": 0,
+      "parent_id": null,
+      "nsfw": false,
+      "flags": 0,
+      "topic": "A text channel",
+      "last_message_id": "1570000129228931136",
+      "rate_limit_per_user": 0
+    },
+    {
+      "id": "1570000129228931136",
+      "type": 11,
+      "guild_id": "1303000000000000001",
+      "parent_id": "1566376250572931127",
+      "owner_id": "1566376250572931124",
+      "name": "Active thread",
+      "last_message_id": "1570001387520131138",
+      "message_count": 1,
+      "total_message_sent": 1,
+      "member_count": 3,
+      "rate_limit_per_user": 0,
+      "flags": 0,
+      "thread_metadata": {
+        "archived": false,
+        "auto_archive_duration": 4320,
+        "archive_timestamp": "2026-11-11T09:00:00.000000+00:00",
+        "locked": false,
+        "create_timestamp": "2026-11-11T09:00:00.000000+00:00"
+      }
+    },
+    {
+      "id": "1566753737932931139",
+      "type": 11,
+      "guild_id": "1303000000000000001",
+      "parent_id": "1566376250572931127",
+      "owner_id": "1566376250572931124",
+      "name": "Archived 0",
+      "last_message_id": "1566753989591171140",
+      "message_count": 1,
+      "total_message_sent": 1,
+      "member_count": 3,
+      "rate_limit_per_user": 0,
+      "flags": 0,
+      "thread_metadata": {
+        "archived": true,
+        "auto_archive_duration": 4320,
+        "archive_timestamp": "2026-11-05T10:00:00.000000+00:00",
+        "locked": false,
+        "create_timestamp": "2026-11-02T10:00:00.000000+00:00"
+      }
+    },
+    {
+      "id": "1567116125798531141",
+      "type": 11,
+      "guild_id": "1303000000000000001",
+      "parent_id": "1566376250572931127",
+      "owner_id": "1566376250572931124",
+      "name": "Archived 1",
+      "last_message_id": "1567116377456771142",
+      "message_count": 1,
+      "total_message_sent": 1,
+      "member_count": 3,
+      "rate_limit_per_user": 0,
+      "flags": 0,
+      "thread_metadata": {
+        "archived": true,
+        "auto_archive_duration": 4320,
+        "archive_timestamp": "2026-11-06T10:00:00.000000+00:00",
+        "locked": false,
+        "create_timestamp": "2026-11-03T10:00:00.000000+00:00"
+      }
+    },
+    {
+      "id": "1567478513664131143",
+      "type": 11,
+      "guild_id": "1303000000000000001",
+      "parent_id": "1566376250572931127",
+      "owner_id": "1566376250572931124",
+      "name": "Archived 2",
+      "last_message_id": "1567478765322371144",
+      "message_count": 1,
+      "total_message_sent": 1,
+      "member_count": 3,
+      "rate_limit_per_user": 0,
+      "flags": 0,
+      "thread_metadata": {
+        "archived": true,
+        "auto_archive_duration": 4320,
+        "archive_timestamp": "2026-11-07T10:00:00.000000+00:00",
+        "locked": false,
+        "create_timestamp": "2026-11-04T10:00:00.000000+00:00"
+      }
+    },
+    {
+      "id": "1570377616588931145",
+      "type": 12,
+      "guild_id": "1303000000000000001",
+      "parent_id": "1566376250572931127",
+      "owner_id": "1566376250572931124",
+      "name": "Private",
+      "last_message_id": "1570377868247171146",
+      "message_count": 1,
+      "total_message_sent": 1,
+      "member_count": 3,
+      "rate_limit_per_user": 0,
+      "flags": 0,
+      "thread_metadata": {
+        "archived": false,
+        "auto_archive_duration": 4320,
+        "archive_timestamp": "2026-11-12T10:00:00.000000+00:00",
+        "locked": false,
+        "create_timestamp": "2026-11-12T10:00:00.000000+00:00",
+        "invitable": false
+      }
+    },
+    {
+      "id": "1566376250572931147",
+      "type": 15,
+      "guild_id": "1303000000000000001",
+      "name": "forum",
+      "position": 6,
+      "parent_id": null,
+      "nsfw": false,
+      "flags": 0,
+      "topic": "A forum",
+      "last_message_id": null,
+      "rate_limit_per_user": 0
+    },
+    {
+      "id": "1570392716083331148",
+      "type": 11,
+      "guild_id": "1303000000000000001",
+      "parent_id": "1566376250572931147",
+      "owner_id": "1566376250572931125",
+      "name": "Forum post",
+      "last_message_id": "1570400265830531149",
+      "message_count": 1,
+      "total_message_sent": 2,
+      "member_count": 3,
+      "rate_limit_per_user": 0,
+      "flags": 0,
+      "thread_metadata": {
+        "archived": false,
+        "auto_archive_duration": 4320,
+        "archive_timestamp": "2026-11-12T11:00:00.000000+00:00",
+        "locked": false,
+        "create_timestamp": "2026-11-12T11:00:00.000000+00:00"
+      }
+    },
+    {
+      "id": "1566376250572931150",
+      "type": 0,
+      "guild_id": "1303000000000000001",
+      "name": "not-allowed",
+      "position": 8,
+      "parent_id": null,
+      "nsfw": false,
+      "flags": 0,
+      "topic": "Never listed in any source",
+      "last_message_id": "1570407815577731151",
+      "rate_limit_per_user": 0
+    },
+    {
+      "id": "1570409073868931152",
+      "type": 11,
+      "guild_id": "1303000000000000001",
+      "parent_id": "1566376250572931150",
+      "owner_id": "1566376250572931124",
+      "name": "Thread in a channel that is not allowed",
+      "last_message_id": "1570409325527171153",
+      "message_count": 1,
+      "total_message_sent": 1,
+      "member_count": 3,
+      "rate_limit_per_user": 0,
+      "flags": 0,
+      "thread_metadata": {
+        "archived": false,
+        "auto_archive_duration": 4320,
+        "archive_timestamp": "2026-11-12T12:05:00.000000+00:00",
+        "locked": false,
+        "create_timestamp": "2026-11-12T12:05:00.000000+00:00"
+      }
+    }
+  ],
+  "messages": {
+    "1566376250572931127": [
+      {
+        "id": "1569861717196931128",
+        "type": 0,
+        "channel_id": "1566376250572931127",
+        "author": {
+          "id": "1566376250572931124",
+          "username": "ana",
+          "global_name": "Ana",
+          "discriminator": "0",
+          "avatar": null
+        },
+        "content": "Hi <@1566376250572931125>, see <#1566376250572931127> and :wave: <:capy:123456789012345678>",
+        "timestamp": "2026-11-10T23:50:00.000000+00:00",
+        "edited_timestamp": null,
+        "tts": false,
+        "mention_everyone": false,
+        "mentions": [
+          {
+            "id": "1566376250572931125",
+            "username": "ben",
+            "global_name": null,
+            "discriminator": "0",
+            "avatar": null
+          }
+        ],
+        "mention_roles": [],
+        "attachments": [],
+        "embeds": [],
+        "pinned": false,
+        "flags": 0
+      },
+      {
+        "id": "1569862975488131129",
+        "type": 0,
+        "channel_id": "1566376250572931127",
+        "author": {
+          "id": "1566376250572931125",
+          "username": "ben",
+          "global_name": null,
+          "discriminator": "0",
+          "avatar": null
+        },
+        "content": "",
+        "timestamp": "2026-11-10T23:55:00.000000+00:00",
+        "edited_timestamp": null,
+        "tts": false,
+        "mention_everyone": false,
+        "mentions": [],
+        "mention_roles": [],
+        "attachments": [
+          {
+            "id": "1569862975488131130",
+            "filename": "diagram.png",
+            "size": 48213,
+            "url": "https://cdn.discordapp.com/attachments/1566376250572931127/0/diagram.png",
+            "content_type": "image/png"
+          }
+        ],
+        "embeds": [],
+        "pinned": false,
+        "flags": 0
+      },
+      {
+        "id": "1569865492070531131",
+        "type": 0,
+        "channel_id": "1566376250572931127",
+        "author": {
+          "id": "1566376250572931124",
+          "username": "ana",
+          "global_name": "Ana",
+          "discriminator": "0",
+          "avatar": null
+        },
+        "content": "After midnight UTC: a new day.",
+        "timestamp": "2026-11-11T00:05:00.000000+00:00",
+        "edited_timestamp": "2026-11-11T00:09:00.000000+00:00",
+        "tts": false,
+        "mention_everyone": false,
+        "mentions": [],
+        "mention_roles": [],
+        "attachments": [],
+        "embeds": [],
+        "pinned": false,
+        "flags": 0
+      },
+      {
+        "id": "1569865743728771132",
+        "type": 0,
+        "channel_id": "1566376250572931127",
+        "author": {
+          "id": "1566376250572931125",
+          "username": "ben",
+          "global_name": null,
+          "discriminator": "0",
+          "avatar": null
+        },
+        "content": "",
+        "timestamp": "2026-11-11T00:06:00.000000+00:00",
+        "edited_timestamp": null,
+        "tts": false,
+        "mention_everyone": false,
+        "mentions": [],
+        "mention_roles": [],
+        "attachments": [],
+        "embeds": [],
+        "pinned": false,
+        "flags": 0
+      },
+      {
+        "id": "1569865995387011133",
+        "type": 0,
+        "channel_id": "1566376250572931127",
+        "author": {
+          "id": "1566376250572931126",
+          "username": "helper-bot",
+          "global_name": "Helper",
+          "discriminator": "0",
+          "avatar": null,
+          "bot": true
+        },
+        "content": "Bot message.",
+        "timestamp": "2026-11-11T00:07:00.000000+00:00",
+        "edited_timestamp": null,
+        "tts": false,
+        "mention_everyone": false,
+        "mentions": [],
+        "mention_roles": [],
+        "attachments": [],
+        "embeds": [],
+        "pinned": false,
+        "flags": 0
+      },
+      {
+        "id": "1569866247045251134",
+        "type": 6,
+        "channel_id": "1566376250572931127",
+        "author": {
+          "id": "1566376250572931124",
+          "username": "ana",
+          "global_name": "Ana",
+          "discriminator": "0",
+          "avatar": null
+        },
+        "content": "Pinned a message.",
+        "timestamp": "2026-11-11T00:08:00.000000+00:00",
+        "edited_timestamp": null,
+        "tts": false,
+        "mention_everyone": false,
+        "mentions": [],
+        "mention_roles": [],
+        "attachments": [],
+        "embeds": [],
+        "pinned": false,
+        "flags": 0
+      },
+      {
+        "id": "1569866498703491135",
+        "type": 19,
+        "channel_id": "1566376250572931127",
+        "author": {
+          "id": "1566376250572931125",
+          "username": "ben",
+          "global_name": null,
+          "discriminator": "0",
+          "avatar": null
+        },
+        "content": "Replying.",
+        "timestamp": "2026-11-11T00:09:00.000000+00:00",
+        "edited_timestamp": null,
+        "tts": false,
+        "mention_everyone": false,
+        "mentions": [],
+        "mention_roles": [],
+        "attachments": [],
+        "embeds": [],
+        "pinned": false,
+        "flags": 0,
+        "message_reference": {
+          "type": 0,
+          "message_id": "1569861717196931128",
+          "channel_id": "1566376250572931127",
+          "guild_id": "1303000000000000001"
+        },
+        "referenced_message": null
+      },
+      {
+        "id": "1570000129228931136",
+        "type": 0,
+        "channel_id": "1566376250572931127",
+        "author": {
+          "id": "1566376250572931124",
+          "username": "ana",
+          "global_name": "Ana",
+          "discriminator": "0",
+          "avatar": null
+        },
+        "content": "Thread starter message.",
+        "timestamp": "2026-11-11T09:00:00.000000+00:00",
+        "edited_timestamp": null,
+        "tts": false,
+        "mention_everyone": false,
+        "mentions": [],
+        "mention_roles": [],
+        "attachments": [],
+        "embeds": [],
+        "pinned": false,
+        "flags": 32,
+        "thread": {
+          "id": "1570000129228931136",
+          "type": 11,
+          "name": "Active thread",
+          "parent_id": "1566376250572931127",
+          "guild_id": "1303000000000000001"
+        }
+      }
+    ],
+    "1570000129228931136": [
+      {
+        "id": "1570000133423235137",
+        "type": 21,
+        "channel_id": "1570000129228931136",
+        "author": {
+          "id": "1566376250572931124",
+          "username": "ana",
+          "global_name": "Ana",
+          "discriminator": "0",
+          "avatar": null
+        },
+        "content": "",
+        "timestamp": "2026-11-11T09:00:01.000000+00:00",
+        "edited_timestamp": null,
+        "tts": false,
+        "mention_everyone": false,
+        "mentions": [],
+        "mention_roles": [],
+        "attachments": [],
+        "embeds": [],
+        "pinned": false,
+        "flags": 0,
+        "message_reference": {
+          "type": 0,
+          "message_id": "1570000129228931136",
+          "channel_id": "1566376250572931127",
+          "guild_id": "1303000000000000001"
+        },
+        "referenced_message": null
+      },
+      {
+        "id": "1570001387520131138",
+        "type": 0,
+        "channel_id": "1570000129228931136",
+        "author": {
+          "id": "1566376250572931125",
+          "username": "ben",
+          "global_name": null,
+          "discriminator": "0",
+          "avatar": null
+        },
+        "content": "Inside the active thread.",
+        "timestamp": "2026-11-11T09:05:00.000000+00:00",
+        "edited_timestamp": null,
+        "tts": false,
+        "mention_everyone": false,
+        "mentions": [],
+        "mention_roles": [],
+        "attachments": [],
+        "embeds": [],
+        "pinned": false,
+        "flags": 0
+      }
+    ],
+    "1566753737932931139": [
+      {
+        "id": "1566753989591171140",
+        "type": 0,
+        "channel_id": "1566753737932931139",
+        "author": {
+          "id": "1566376250572931124",
+          "username": "ana",
+          "global_name": "Ana",
+          "discriminator": "0",
+          "avatar": null
+        },
+        "content": "Archived thread 0 message.",
+        "timestamp": "2026-11-02T10:01:00.000000+00:00",
+        "edited_timestamp": null,
+        "tts": false,
+        "mention_everyone": false,
+        "mentions": [],
+        "mention_roles": [],
+        "attachments": [],
+        "embeds": [],
+        "pinned": false,
+        "flags": 0
+      }
+    ],
+    "1567116125798531141": [
+      {
+        "id": "1567116377456771142",
+        "type": 0,
+        "channel_id": "1567116125798531141",
+        "author": {
+          "id": "1566376250572931124",
+          "username": "ana",
+          "global_name": "Ana",
+          "discriminator": "0",
+          "avatar": null
+        },
+        "content": "Archived thread 1 message.",
+        "timestamp": "2026-11-03T10:01:00.000000+00:00",
+        "edited_timestamp": null,
+        "tts": false,
+        "mention_everyone": false,
+        "mentions": [],
+        "mention_roles": [],
+        "attachments": [],
+        "embeds": [],
+        "pinned": false,
+        "flags": 0
+      }
+    ],
+    "1567478513664131143": [
+      {
+        "id": "1567478765322371144",
+        "type": 0,
+        "channel_id": "1567478513664131143",
+        "author": {
+          "id": "1566376250572931124",
+          "username": "ana",
+          "global_name": "Ana",
+          "discriminator": "0",
+          "avatar": null
+        },
+        "content": "Archived thread 2 message.",
+        "timestamp": "2026-11-04T10:01:00.000000+00:00",
+        "edited_timestamp": null,
+        "tts": false,
+        "mention_everyone": false,
+        "mentions": [],
+        "mention_roles": [],
+        "attachments": [],
+        "embeds": [],
+        "pinned": false,
+        "flags": 0
+      }
+    ],
+    "1570377616588931145": [
+      {
+        "id": "1570377868247171146",
+        "type": 0,
+        "channel_id": "1570377616588931145",
+        "author": {
+          "id": "1566376250572931124",
+          "username": "ana",
+          "global_name": "Ana",
+          "discriminator": "0",
+          "avatar": null
+        },
+        "content": "Private thread text must never be read.",
+        "timestamp": "2026-11-12T10:01:00.000000+00:00",
+        "edited_timestamp": null,
+        "tts": false,
+        "mention_everyone": false,
+        "mentions": [],
+        "mention_roles": [],
+        "attachments": [],
+        "embeds": [],
+        "pinned": false,
+        "flags": 0
+      }
+    ],
+    "1566376250572931147": [],
+    "1570392716083331148": [
+      {
+        "id": "1570392716083331148",
+        "type": 0,
+        "channel_id": "1570392716083331148",
+        "author": {
+          "id": "1566376250572931125",
+          "username": "ben",
+          "global_name": null,
+          "discriminator": "0",
+          "avatar": null
+        },
+        "content": "The forum post's own message.",
+        "timestamp": "2026-11-12T11:00:00.000000+00:00",
+        "edited_timestamp": null,
+        "tts": false,
+        "mention_everyone": false,
+        "mentions": [],
+        "mention_roles": [],
+        "attachments": [],
+        "embeds": [],
+        "pinned": false,
+        "flags": 0
+      },
+      {
+        "id": "1570400265830531149",
+        "type": 0,
+        "channel_id": "1570392716083331148",
+        "author": {
+          "id": "1566376250572931124",
+          "username": "ana",
+          "global_name": "Ana",
+          "discriminator": "0",
+          "avatar": null
+        },
+        "content": "A reply in the post.",
+        "timestamp": "2026-11-12T11:30:00.000000+00:00",
+        "edited_timestamp": null,
+        "tts": false,
+        "mention_everyone": false,
+        "mentions": [],
+        "mention_roles": [],
+        "attachments": [],
+        "embeds": [],
+        "pinned": false,
+        "flags": 0
+      }
+    ],
+    "1566376250572931150": [
+      {
+        "id": "1570407815577731151",
+        "type": 0,
+        "channel_id": "1566376250572931150",
+        "author": {
+          "id": "1566376250572931124",
+          "username": "ana",
+          "global_name": "Ana",
+          "discriminator": "0",
+          "avatar": null
+        },
+        "content": "Must never be fetched.",
+        "timestamp": "2026-11-12T12:00:00.000000+00:00",
+        "edited_timestamp": null,
+        "tts": false,
+        "mention_everyone": false,
+        "mentions": [],
+        "mention_roles": [],
+        "attachments": [],
+        "embeds": [],
+        "pinned": false,
+        "flags": 0
+      }
+    ],
+    "1570409073868931152": [
+      {
+        "id": "1570409325527171153",
+        "type": 0,
+        "channel_id": "1570409073868931152",
+        "author": {
+          "id": "1566376250572931124",
+          "username": "ana",
+          "global_name": "Ana",
+          "discriminator": "0",
+          "avatar": null
+        },
+        "content": "Also never fetched.",
+        "timestamp": "2026-11-12T12:06:00.000000+00:00",
+        "edited_timestamp": null,
+        "tts": false,
+        "mention_everyone": false,
+        "mentions": [],
+        "mention_roles": [],
+        "attachments": [],
+        "embeds": [],
+        "pinned": false,
+        "flags": 0
+      }
+    ]
+  }
+}

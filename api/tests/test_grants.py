@@ -4,7 +4,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from sqlalchemy import func, text, update
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, NotSupportedError
 from sqlalchemy.orm import Session
 
 from app.modules.policies import models
@@ -253,11 +253,17 @@ def test_revoke_endpoint_rejects_an_id_that_is_not_a_uuid(db_client):
 
 
 @pytest.mark.parametrize(
-    "sql", ["DELETE FROM grants", "TRUNCATE grants", "TRUNCATE grants CASCADE"]
+    ("sql", "error", "reason"),
+    [
+        ("DELETE FROM grants", IntegrityError, "never deleted"),
+        # access_requests.grant_id (M4-04) refuses a plain TRUNCATE before the trigger runs.
+        ("TRUNCATE grants", NotSupportedError, "referenced in a foreign key"),
+        ("TRUNCATE grants CASCADE", IntegrityError, "never deleted"),
+    ],
 )
-def test_grants_are_never_deleted_or_truncated(db: Session, sql: str):
+def test_grants_are_never_deleted_or_truncated(db: Session, sql: str, error, reason):
     make.grant(db)
-    with pytest.raises(IntegrityError, match="never deleted"):
+    with pytest.raises(error, match=reason):
         db.execute(text(sql))
     db.rollback()
 
