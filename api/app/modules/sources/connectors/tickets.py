@@ -26,6 +26,7 @@ ID is appended to for its link.
 Ticket metrics (counting queries) are card M4-08, in retrieval/metrics.py.
 """
 
+import math
 import re
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager
@@ -160,8 +161,9 @@ def ticket_text(row: Any) -> str:
     return ". ".join(fields) + ".\n\n" + (row["body"] or "").strip()
 
 
-def connect_to(database_url: str) -> Connect:
-    """Open a read-only, repeatable-read connection to the ticket system for each use."""
+def connect_to(database_url: str, connect_timeout: float = CONNECT_TIMEOUT_SECONDS) -> Connect:
+    """Open a read-only, repeatable-read connection to the ticket system for each use, giving up
+    on connecting after `connect_timeout` seconds (whole seconds, at least 1)."""
 
     @contextmanager
     def connect() -> Iterator[Connection]:
@@ -175,7 +177,9 @@ def connect_to(database_url: str) -> Connect:
         except ArgumentError:
             raise ConnectorError("TICKETS_DATABASE_URL is not a database URL") from None
         engine = create_engine(
-            url, poolclass=NullPool, connect_args={"connect_timeout": CONNECT_TIMEOUT_SECONDS}
+            url,
+            poolclass=NullPool,
+            connect_args={"connect_timeout": max(1, math.ceil(connect_timeout))},
         )
         try:
             with (
