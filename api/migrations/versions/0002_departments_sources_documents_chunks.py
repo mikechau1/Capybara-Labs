@@ -325,6 +325,11 @@ def _tombstone_triggers() -> None:
         CREATE FUNCTION chunks_refuse_deleted_document() RETURNS trigger LANGUAGE plpgsql
             SET search_path = pg_catalog, public, pg_temp AS $$
         BEGIN
+            -- Only a new or moved chunk is checked. The key cascade from a relabel rewrites
+            -- document_id to the same value; that must not block marking the document deleted.
+            IF TG_OP = 'UPDATE' AND NEW.document_id = OLD.document_id THEN
+                RETURN NEW;
+            END IF;
             -- FOR SHARE: a concurrent "mark deleted" either waits for this chunk's transaction
             -- (and its trigger then removes the chunk) or finishes first and is seen here.
             IF (SELECT deleted FROM public.documents WHERE id = NEW.document_id FOR SHARE) THEN
