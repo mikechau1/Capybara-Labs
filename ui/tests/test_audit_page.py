@@ -308,3 +308,15 @@ def test_nested_details_read_as_json():
     metric = {"name": "ticket_count_by_status", "params": {"department": "finance"}}
     row = event_row({**CHAT, "detail": {"fell_back": False, "metric": metric}})
     assert row["Details"] == f"fell_back: false, metric: {json.dumps(metric)}"
+
+
+def test_a_broad_search_says_how_wide_it_was():
+    # It records only the pools its sent chunks came from (#45), so an empty "Searched" cell
+    # would read as "nothing was searched" (#45 review).
+    nothing = event_row({**CHAT, "pools_searched": [], "detail": {"pools_searched_broadly": 9}})
+    assert nothing["Searched"] == "a broad search over 9 pools"
+    some = event_row(
+        {**CHAT, "pools_searched": [FIN_TICKETS], "detail": {"pools_searched_broadly": 1}}
+    )
+    assert some["Searched"].endswith("; a broad search over 1 pool")
+    assert event_row({**CHAT, "detail": {}})["Searched"] == event_row(CHAT)["Searched"]

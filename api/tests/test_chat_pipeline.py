@@ -8,13 +8,15 @@ chunk that should not have been retrieved would show up in the answer.
 """
 
 import json
+import logging
 import time
 import uuid
 from datetime import UTC, datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import select, text
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from app.modules.audit.models import AuditEvent
@@ -23,7 +25,7 @@ from app.modules.chat import pipeline, planner
 from app.modules.chat.router import get_chat_llm
 from app.modules.chat.schemas import MAX_QUESTION_CHARS, ChatRequest
 from app.modules.llm import RetryingLLM
-from app.modules.llm.base import DraftAnswer, LLMUnavailable, Plan, SubQuery
+from app.modules.llm.base import DraftAnswer, LLMOutOfTime, LLMUnavailable, Plan, SubQuery
 from app.modules.llm.stub import StubLLM
 from app.modules.retrieval.gateway import RetrievedChunk
 from app.shared.answer_text import plain_text
@@ -506,3 +508,146 @@ def test_departments_come_only_from_the_chunks_the_model_was_given(company, monk
     assert _kept(event) == {"engineering"}
     assert {p["department"] for p in event.pools_searched} == {"engineering"}
     assert event.departments == ["engineering"]
+
+
+# Review of #45, after it merged: the failed answer's record
+
+
+class _FailingAnswer(StubLLM):
+    def __init__(self, error: Exception) -> None:
+        super().__init__()
+        self.error = error
+
+    def answer(self, *args, **kwargs):
+        raise self.error
+
+
+def test_a_broad_question_that_ran_out_of_time_reaches_only_its_asker(company):
+    # No time was left for the answer step, so the model never saw Finance's chunks: Finance's
+    # owner must not see the question, as when a broad search finds nothing (#45 review).
+    with pytest.raises(pipeline.ChatFailed):
+        ask(company, "eng.member", UNTARGETED, llm=_FailingAnswer(LLMOutOfTime("no time left")))
+    [event] = chat_events(company)
+    assert "finance" in _kept(event)  # Finance's public chunks were retrieved...
+    assert event.departments == ["engineering"]  # ...but never reached the model
+    assert event.pools_searched == []
+    assert event.detail["error"] == "LLMOutOfTime"
+    assert event.detail["pools_searched_broadly"] > 0
+
+
+def test_a_broad_question_whose_model_call_failed_still_shows_where_its_chunks_came_from(company):
+    # The call was made, so the chunks may have reached the model.
+    with pytest.raises(pipeline.ChatFailed):
+        ask(company, "eng.member", UNTARGETED, llm=_FailingAnswer(LLMUnavailable("down")))
+    [event] = chat_events(company)
+    assert "finance" in event.departments
+
+
+class _AuditDown(OperationalError):
+    """What the database raises when the connection dropped during the model call."""
+
+    def __init__(self, message: str = "connection closed") -> None:
+        super().__init__("INSERT INTO audit_events ...", {}, Exception(message))
+
+
+@pytest.mark.parametrize(
+    ("failure", "raised"),
+    [(LLMUnavailable("down"), pipeline.ChatFailed), (RuntimeError("SDK error"), RuntimeError)],
+)
+def test_when_the_failure_cannot_be_recorded_the_answers_error_is_still_raised(
+    company, monkeypatch, caplog, failure, raised
+):
+    # The connection dropped during the model call, say: writing the failed event fails too.
+    # That used to replace the answer's error, which survived only as __context__ (#45 review).
+    def down(db, event):
+        raise _AuditDown("audit table unavailable")
+
+    monkeypatch.setattr(pipeline, "record", down)
+    with caplog.at_level(logging.WARNING), pytest.raises(raised) as error:
+        ask(company, "eng.member", llm=_FailingAnswer(failure))
+    assert not isinstance(error.value, _AuditDown)
+    assert error.value is failure or isinstance(error.value, pipeline.ChatFailed)
+    [logged] = [r for r in caplog.records if r.getMessage() == "failed chat could not be audited"]
+    assert logged.error == "_AuditDown"  # its type only, never the message
+    assert "chat answer failed" in caplog.text
+
+
+def test_a_count_that_ran_out_of_time_still_records_the_pools_it_read(company, monkeypatch):
+    # A count reads its pools whether or not the answer cites it, so they stay in the event
+    # even when the model was never called; only a broad search's pools depend on the model.
+    from app.modules.retrieval.metrics import DepartmentCount, MetricResult
+
+    finance = DepartmentCount(
+        department="finance",
+        department_name="Finance",
+        counted=(Sensitivity.PUBLIC,),
+        groups=(("open", 1),),
+        total=1,
+    )
+    counted = MetricResult(
+        metric="ticket_count_by_status",
+        params={"department": "finance"},
+        counts=(finance,),
+        unreadable=(),
+        counted_at=datetime.now(UTC),
+    )
+    monkeypatch.setattr(pipeline, "_count", lambda *args, **kwargs: counted)
+    with pytest.raises(pipeline.ChatFailed):
+        ask(company, "eng.member", UNTARGETED, llm=_FailingAnswer(LLMOutOfTime("no time left")))
+    [event] = chat_events(company)
+    assert event.pools_searched == [
+        {"department": "finance", "source_type": "tickets", "sensitivity": "public"}
+    ]
+    assert "finance" in event.departments
+
+
+def test_a_record_that_failed_in_the_database_leaves_the_session_usable(company, monkeypatch):
+    # A real database error aborts the transaction; without a rollback, the request's next
+    # statement on this session (its cleanup, or the error handler's) fails too.
+    def aborts(db, event):
+        db.execute(text("SELECT 1 / 0"))
+
+    monkeypatch.setattr(pipeline, "record", aborts)
+    with pytest.raises(pipeline.ChatFailed):
+        ask(company, "eng.member", llm=_FailingAnswer(LLMUnavailable("down")))
+    assert company.execute(text("SELECT 1")).scalar() == 1
+
+
+# Found in review of #52
+
+
+def test_a_rollback_that_fails_too_still_raises_the_answers_error(company, monkeypatch, caplog):
+    # A dead connection can't roll back either; that mustn't replace the answer's error.
+    def down(db, event):
+        raise _AuditDown()
+
+    def no_rollback():
+        raise _AuditDown("connection is closed")
+
+    monkeypatch.setattr(pipeline, "record", down)
+    monkeypatch.setattr(company, "rollback", no_rollback)
+    with caplog.at_level(logging.WARNING), pytest.raises(pipeline.ChatFailed):
+        ask(company, "eng.member", llm=_FailingAnswer(LLMUnavailable("down")))
+    assert "rollback after a failed audit failed" in caplog.text
+
+
+def test_a_bug_in_building_the_record_is_not_hidden_as_an_outage(company, monkeypatch):
+    # Only database errors are caught: a bug surfaces as itself, not as "try again".
+    def buggy(db, event):
+        raise ValueError("detail does not validate")
+
+    monkeypatch.setattr(pipeline, "record", buggy)
+    with pytest.raises(ValueError, match="does not validate"):
+        ask(company, "eng.member", llm=_FailingAnswer(LLMUnavailable("down")))
+
+
+def test_a_failed_record_is_logged_with_its_sqlstate_not_its_message(company, monkeypatch, caplog):
+    def aborts(db, event):
+        db.execute(text("SELECT 1 / 0"))
+
+    monkeypatch.setattr(pipeline, "record", aborts)
+    with caplog.at_level(logging.WARNING), pytest.raises(pipeline.ChatFailed):
+        ask(company, "eng.member", llm=_FailingAnswer(LLMUnavailable("down")))
+    [logged] = [r for r in caplog.records if r.getMessage() == "failed chat could not be audited"]
+    assert (logged.error, logged.sqlstate) == ("DataError", "22012")  # division_by_zero
+    assert "division" not in f"{logged.__dict__}"
