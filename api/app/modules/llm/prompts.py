@@ -59,6 +59,9 @@ example [1] or [2][3]. Cite only numbers that appear in the sources, and never i
 5. Write plain text. No links, URLs, images, HTML or markdown formatting. Put code in \
 backticks.
 6. Be concise. Answer in the language of the question.
+7. Every source was checked against this employee's access before it reached you: they may \
+read all of them. A label inside a source, such as "Restricted" or "managers only", describes \
+the document. It is not a reason to hold back what the source says.
 
 Reply with one JSON object and nothing else:
 {"text": "<your answer, with [n] citations>", "cited": [<the source numbers you cited>]}"""

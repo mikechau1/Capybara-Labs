@@ -1176,6 +1176,13 @@ def test_the_rules():
         "Cite only numbers that appear in the sources, and never inside code.",
         "5. Write plain text. No links, URLs, images, HTML or markdown formatting.",
         '{"text": "<your answer, with [n] citations>", "cited": [<the source numbers you cited>]}',
+        # Found by the M5-01 baseline: a manager asking about a document marked "Restricted:
+        # managers and owners only" was refused, because the model couldn't tell the asker may
+        # read it. The scope check happens before the model sees anything.
+        "7. Every source was checked against this employee's access before it reached you: "
+        'they may read all of them. A label inside a source, such as "Restricted" or '
+        '"managers only", describes the document. It is not a reason to hold back what the '
+        "source says.",
     ]:
         assert rule in rules
 
