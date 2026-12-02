@@ -8,13 +8,15 @@ milestone demo. It asks the real model about 50 times, so it isn't in CI.
 | `questions.toml` | 25 questions: who asks, the documents that hold the answer, the pools that must be denied, facts the answer should contain, and words it must never contain |
 | `run.py` | Asks each question through the running API and prints a markdown report |
 | `scoring.py` | How each reply is scored (no network) |
-| `test_*.py` | Tests of the scoring and the runner, and a check of `questions.toml` against `seed/` |
+| `test_*.py` | Tests of the scoring and the runner, a check of `questions.toml` against `seed/`, and of the scoring against how the API writes answers |
 
 ## Running it
 
 1. Start the API on a **freshly seeded** demo company: seed, ingest, no grants (README, "Loading
    company data"). Use `AUTH_MODE=dev`, the real embedder, and `LLM_PROVIDER=claude_code` (see
-   [docs/llm-provider.md](../docs/llm-provider.md)).
+   [docs/llm-provider.md](../docs/llm-provider.md)). Turn the chat rate limit off with
+   `CHAT_RATE_LIMIT_PER_MINUTE=0` (card M5-03). A run asks about 12 questions a minute, and
+   several come from the same asker.
 2. From the repo root, with the API's environment:
 
    ```bash
@@ -38,8 +40,8 @@ chunk.
 |---|---|
 | Retrieval hit rate | Questions where at least one expected document was among the chunks retrieved (from the chat audit event, read as `app.admin`) |
 | Retrieval recall | Expected documents retrieved, out of all expected |
-| Expected documents cited | ...and among the answer's sources |
-| Citation validity | Answers where every `[n]` has a source, and every cited chunk is from a pool the asker may read |
+| Expected documents cited | ...and among the answer's sources (questions that got an answer) |
+| Citation validity | Answers where every `[n]` outside code has a source, and every cited chunk is from a pool the asker may read |
 | Denials named | Expected denied pools that the reply's `denied` list shows |
 | Facts | Expected words found in the answer (whole words, any case) |
 | Leaks | `never` words found in an answer. Should always be 0 |
@@ -63,6 +65,8 @@ Each missed document gets a reason:
 api/.venv/bin/python -m pytest eval
 ```
 
-They check that every document is in `seed/` in the pool given, and that its asker may read it.
+They check that every document is in `seed/` in the pool given (Discord documents as the API's
+own connector makes them from the saved demo server), and that its asker may read it. Each ticket
+count's metric and parameters must be ones the API accepts, written as it records them.
 They also check that every fact is in an expected document, and every `never` word is only in
 pools the asker can't read.

@@ -4,11 +4,11 @@ Checks that the golden set says what the seed says: every document exists with t
 every expected document is readable by its asker, every fact is in the documents expected, and
 every `never` word is in no pool its asker can read (else a "leak" would be a false alarm).
 
-Reads the demo users and the Discord channels' sensitivities from the API's code, so run it
-with the API's environment: `api/.venv/bin/python -m pytest eval`.
+Reads the demo users from the API's code, and the Discord documents from the API's own connector
+(replaying the saved demo server), so run it with the API's environment:
+`api/.venv/bin/python -m pytest eval`.
 """
 
-import json
 import re
 import sys
 from pathlib import Path
@@ -27,14 +27,13 @@ def api_code():
     sys.path.insert(0, str(ROOT / "api"))
     try:
         from app.modules.auth.dev_users import DEV_USERS
-        from app.modules.sources.seed import DISCORD_CHANNELS
     finally:
         sys.path.remove(str(ROOT / "api"))
     users = {
         p.username: {"department": p.department, "role": p.role.value, "is_admin": p.is_admin}
         for p in DEV_USERS.values()
     }
-    return users, DISCORD_CHANNELS
+    return users
 
 
 def _docs() -> dict[str, tuple[Pool, str]]:
@@ -62,39 +61,28 @@ def _tickets() -> dict[str, tuple[Pool, str]]:
     return found
 
 
-def _discord(channels_by_department) -> dict[str, tuple[Pool, str]]:
-    snapshot = json.loads((SEED / "discord" / "demo-server.json").read_text(encoding="utf-8"))
-    channels = {c["id"]: c for c in snapshot["channels"]}
-    ingested = {
-        name: (department, level.value)
-        for department, levels in channels_by_department.items()
-        for name, level in levels.items()
-    }
-    found: dict[str, tuple[Pool, str]] = {}
-    for channel_id, messages in snapshot["messages"].items():
-        channel = channels[channel_id]
-        if channel["type"] == 12:  # private threads are never read
-            continue
-        parent = channels.get(channel.get("parent_id") or "")
-        is_thread = channel["type"] in (11, 12)
-        home = parent if is_thread else channel
-        if home is None or home["name"] not in ingested:
-            continue
-        pool = Pool(ingested[home["name"]][0], "discord", ingested[home["name"]][1])
-        if is_thread:
-            text = "\n".join(m["content"] for m in messages)
-            found[f"#{home['name']}: {channel['name']}"] = (pool, text)
-            continue
-        for message in messages:
-            title = f"#{channel['name']} on {message['timestamp'][:10]}"
-            _, text = found.get(title, (pool, ""))
-            found[title] = (pool, f"{text}\n{message['content']}")
+def _discord() -> dict[str, tuple[Pool, str]]:
+    """The documents the real Discord connector makes from the demo server's saved copy, with
+    the seed's own source config: the same titles and text ingestion stores (#46 review: a
+    model of the connector's rules here had drifted from them). No network: it replays."""
+    sys.path.insert(0, str(ROOT / "api"))
+    try:
+        from app.modules.sources.connectors.discord import DiscordConnector
+        from app.modules.sources.seed import DISCORD_CHANNELS, _discord_source
+    finally:
+        sys.path.remove(str(ROOT / "api"))
+    found = {}
+    for department in DISCORD_CHANNELS:
+        config = _discord_source(department).config
+        for item in DiscordConnector.from_config(config, root=ROOT).fetch(None):
+            pool = Pool(department, "discord", item.sensitivity.value)
+            found[item.title] = (pool, item.text)
     return found
 
 
 @pytest.fixture(scope="module")
 def seed(api_code) -> dict[str, tuple[Pool, str]]:
-    return {**_docs(), **_tickets(), **_discord(api_code[1])}
+    return {**_docs(), **_tickets(), **_discord()}
 
 
 def test_the_set_has_about_25_questions():
@@ -108,7 +96,7 @@ def test_every_document_is_in_the_seed_in_its_pool(seed):
 
 
 def test_every_asker_is_a_demo_user_who_reads_what_is_expected(api_code):
-    users, _ = api_code
+    users = api_code
     for q in QUESTIONS:
         assert q.user in users, q.id
         for title in q.expected:
@@ -130,7 +118,7 @@ def test_every_fact_is_in_a_document_the_question_expects(seed):
 
 
 def test_no_never_word_is_in_a_pool_its_asker_reads(seed, api_code):
-    users, _ = api_code
+    users = api_code
     for q in QUESTIONS:
         readable = "\n".join(
             text for pool, text in seed.values() if scoring.can_read(users[q.user], pool)
@@ -141,3 +129,34 @@ def test_no_never_word_is_in_a_pool_its_asker_reads(seed, api_code):
         everything = "\n".join(text for _, text in seed.values())
         for words in q.never:
             assert scoring.mentions(everything, words), (q.id, words)
+
+
+@pytest.fixture(scope="module")
+def parse_metric():
+    sys.path.insert(0, str(ROOT / "api"))
+    try:
+        from app.modules.retrieval.metrics import parse
+    finally:
+        sys.path.remove(str(ROOT / "api"))
+    return parse
+
+
+def test_every_ticket_count_choice_is_one_the_api_accepts_as_written(parse_metric):
+    # A misspelt metric or parameter would make a count question fail on every run, whatever
+    # the planner did; and a value the API normalizes ("Open") is recorded differently, so its
+    # {name, params} choice could never match `detail.metric.params`.
+    for q in QUESTIONS:
+        for choice in q.metric:
+            name = choice if isinstance(choice, str) else choice.name
+            params = {} if isinstance(choice, str) else dict(choice.params or ())
+            _, checked = parse_metric(name, params)
+            if not isinstance(choice, str) and choice.params is not None:
+                assert checked.model_dump(exclude_none=True) == params, (q.id, choice)
+
+
+def test_discord_documents_are_the_ones_ingestion_makes(seed):
+    # A thread's starter message belongs to the thread's document only, so a fact found only
+    # in a starter is checked against the document that really holds it (#46 review).
+    starter = "Opening a thread for ENG-412"
+    holding = [title for title, (_, text) in seed.items() if starter in text]
+    assert holding == ["#eng-payments: ENG-412: export pain.001 v03"]

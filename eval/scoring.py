@@ -13,8 +13,8 @@ What each question is scored on:
     not cited      it was retrieved, but the answer didn't cite it
   A ticket count that used no metric, the wrong one, or the right one without the question's
   filters, is a bad plan. With no audit event, it is "no audit event", as for documents.
-- Citations: every [n] in the answer has a source n, and every cited chunk is from a pool the
-  asker may read.
+- Citations: every [n] in the answer's text (not in its code) has a source n, and every cited
+  chunk is from a pool the asker may read.
 - Denials: the reply names each pool the question expects to be denied.
 - Facts: the answer contains the expected words, and none of the `never` words (a leak).
 """
@@ -32,9 +32,19 @@ SOURCE_TYPES = ("docs", "discord", "tickets")
 READS_RESTRICTED = frozenset({"manager", "owner"})  # roles that read their own restricted pools
 REASONS = ("missing data", "bad plan", "bad chunking", "not cited")
 _KEYS = {"id", "user", "question", "expected", "denied", "facts", "never", "metric", "why"}
-# Markers the answer step leaves unescaped: [n]. A bracket from the model is escaped (\[).
-_MARKER = re.compile(r"(?<!\\)\[([0-9]+)\]")
-_ESCAPED = re.compile(r"\\([!-/:-@\[-`{-~])")  # markdown's backslash escapes
+# How the answer step writes an answer (api/app/shared/answer_text.py, `to_markdown`), read
+# back here with the standard library only, as its `plain_text` reads it:
+# - code blocks are fenced with 3 or more backticks, and inline code is a run of backticks up to
+#   the next run as long, on the same line. Text holds no backtick (it is written &#96;), so
+#   every backtick run is code;
+# - in text, every punctuation character is backslash-escaped, a line break is a backslash at a
+#   line's end, word joiners (U+2060) break up links and emoji codes, and the only unescaped
+#   brackets are the citation markers [n].
+_FENCE_LINE = re.compile(r"(`{3,})[A-Za-z0-9_+.#-]*")
+_INLINE_CODE = re.compile(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)")
+# One left-to-right pass over text: an escaped character, a line-break mark, or a marker.
+_TEXT_TOKENS = re.compile(r"\\([!-/:-@\[-`{-~])|(\\\n)|\[([0-9]+)\]")
+WORD_JOINER = "\u2060"
 
 
 @dataclass(frozen=True, order=True)
@@ -175,10 +185,9 @@ def _metric_choices(value) -> list[MetricChoice]:
             and isinstance(item.get("params", {}), dict)
             and all(isinstance(v, str) for v in item.get("params", {}).values())
         ):
-            params = item.get("params")
-            choices.append(
-                MetricChoice(item["name"], tuple(sorted(params.items())) if params else None)
-            )
+            # `params = {}` means exactly none: a count over everything.
+            params = tuple(sorted(item["params"].items())) if "params" in item else None
+            choices.append(MetricChoice(item["name"], params))
         else:
             raise ValueError("metric must hold names, or {name, params} tables of strings")
     return choices
@@ -227,9 +236,53 @@ def can_read(me: dict, pool: Pool) -> bool:
 # Text
 
 
+def _pieces(markdown: str) -> list[tuple[bool, str]]:
+    """The answer's markdown as (is_code, text) pieces, in order."""
+    pieces: list[tuple[bool, str]] = []
+    lines = markdown.split("\n")
+    text: list[str] = []
+    i = 0
+    while i < len(lines):
+        fence = _FENCE_LINE.fullmatch(lines[i])
+        if fence is None:
+            text.append(lines[i])
+            i += 1
+            continue
+        if text:
+            pieces += _inline_pieces("\n".join(text))
+            text = []
+        end = i + 1
+        while end < len(lines) and lines[end] != fence.group(1):
+            end += 1
+        pieces.append((True, "\n" + "\n".join(lines[i + 1 : end]) + "\n"))
+        i = end + 1
+    if text:
+        pieces += _inline_pieces("\n".join(text))
+    return pieces
+
+
+def _inline_pieces(text: str) -> list[tuple[bool, str]]:
+    pieces, pos = [], 0
+    for match in _INLINE_CODE.finditer(text):
+        pieces += [(False, text[pos : match.start()]), (True, match.group(2))]
+        pos = match.end()
+    return [*pieces, (False, text[pos:])]
+
+
 def plain(markdown: str) -> str:
-    """The answer's markdown without its backslash escapes, for matching words."""
-    return _ESCAPED.sub(r"\1", markdown)
+    """The answer's words, for matching: in text, escapes, word joiners and line-break marks
+    removed and &#96; back to a backtick; code as it is (the facts may be in code)."""
+    out = []
+    for is_code, text in _pieces(markdown):
+        if not is_code:
+            # Our own backticks first, as a character no escape can produce, then one pass.
+            text = text.replace("&#96;", "\x02").replace(WORD_JOINER, "")
+            text = _TEXT_TOKENS.sub(
+                lambda m: m.group(1) or ("\n" if m.group(2) else m.group(0)), text
+            )
+            text = text.replace("\x02", "`")
+        out.append(text)
+    return "".join(out)
 
 
 def mentions(text: str, words: tuple[str, ...]) -> bool:
@@ -238,7 +291,14 @@ def mentions(text: str, words: tuple[str, ...]) -> bool:
 
 
 def markers(markdown: str) -> list[int]:
-    return [int(n) for n in _MARKER.findall(markdown)]
+    """The citation markers [n] in the answer's text. Brackets in code are code (#46 review)."""
+    return [
+        int(m.group(3))
+        for is_code, text in _pieces(markdown)
+        if not is_code
+        for m in _TEXT_TOKENS.finditer(text)
+        if m.group(3)
+    ]
 
 
 # Scoring one question
@@ -342,12 +402,17 @@ def _score_retrieval(
 def summarize(results: list[Result]) -> dict:
     searched = [r for r in results if r.expected]
     answered = [r for r in results if r.error is None]
+    # Citing is the answer's job: a request that failed has no answer, like facts and denials.
+    searched_and_answered = [r for r in searched if r.error is None]
     counts = [r for r in results if r.metric_ok is not None]
     return {
         "questions": len(results),
         "hit": (sum(1 for r in searched if r.retrieved), len(searched)),
         "recall": (sum(len(r.retrieved) for r in searched), sum(r.expected for r in searched)),
-        "cited": (sum(len(r.cited) for r in searched), sum(r.expected for r in searched)),
+        "cited": (
+            sum(len(r.cited) for r in searched_and_answered),
+            sum(r.expected for r in searched_and_answered),
+        ),
         "valid_citations": (sum(1 for r in answered if not r.citation_problems), len(answered)),
         "denials": (
             sum(r.denied_expected - len(r.denied_missing) for r in answered),
@@ -367,6 +432,11 @@ def _ratio(pair: tuple[int, int]) -> str:
     return f"{found}/{total} ({found / total:.0%})" if total else "none asked"
 
 
+def _cell(value: object) -> str:
+    """A table cell: no "|" or line break in it can break the table (#46 review)."""
+    return " ".join(str(value).split()).replace("|", "\\|")
+
+
 def report(summary: dict, results: list[Result], label: str = "") -> str:
     """The run as markdown, ready to paste into docs/."""
     measures = [
@@ -375,7 +445,7 @@ def report(summary: dict, results: list[Result], label: str = "") -> str:
             _ratio(summary["hit"]),
         ),
         ("Retrieval recall (expected documents retrieved)", _ratio(summary["recall"])),
-        ("Expected documents cited", _ratio(summary["cited"])),
+        ("Expected documents cited (in answered questions)", _ratio(summary["cited"])),
         (
             "Citation validity (answers whose citations all check out)",
             _ratio(summary["valid_citations"]),
@@ -387,7 +457,7 @@ def report(summary: dict, results: list[Result], label: str = "") -> str:
         ("Requests that failed", f"{summary['errors']} of {summary['questions']}"),
         ("Time, all questions", f"{summary['seconds']} s"),
     ]
-    lines = [f"# Retrieval check{f': {label}' if label else ''}", ""]
+    lines = [f"# Retrieval check{f': {_cell(label)}' if label else ''}", ""]
     lines += ["| Measure | Result |", "|---|---|"]
     lines += [f"| {name} | {value} |" for name, value in measures]
     lines.append("")
@@ -395,7 +465,10 @@ def report(summary: dict, results: list[Result], label: str = "") -> str:
     lines += ["## Misses", ""]
     if failures:
         lines += ["| Question | Asker | Missed | Reason |", "|---|---|---|---|"]
-        lines += [f"| {r.id} | {r.user} | {what} | {reason} |" for r, what, reason in failures]
+        lines += [
+            f"| {_cell(r.id)} | {_cell(r.user)} | {_cell(what)} | {reason} |"
+            for r, what, reason in failures
+        ]
     else:
         lines.append("None.")
     problems = [
@@ -412,7 +485,10 @@ def report(summary: dict, results: list[Result], label: str = "") -> str:
     lines += ["", "## Other problems", ""]
     if problems:
         lines += ["| Question | Asker | Kind | Detail |", "|---|---|---|---|"]
-        lines += [f"| {r.id} | {r.user} | {kind} | {text} |" for r, kind, text in problems]
+        lines += [
+            f"| {_cell(r.id)} | {_cell(r.user)} | {kind} | {_cell(text)} |"
+            for r, kind, text in problems
+        ]
     else:
         lines.append("None.")
     lines += ["", "## Every question", ""]
@@ -420,7 +496,8 @@ def report(summary: dict, results: list[Result], label: str = "") -> str:
     lines += ["|---|---|---|---|---|---|---|"]
     for r in results:
         lines.append(
-            f"| {r.id} | {r.user} | {r.status} | {len(r.retrieved)}/{r.expected} "
-            f"| {len(r.cited)}/{r.expected} | {r.facts_found}/{r.facts_total} | {r.seconds:.1f} |"
+            f"| {_cell(r.id)} | {_cell(r.user)} | {_cell(r.status)} "
+            f"| {len(r.retrieved)}/{r.expected} | {len(r.cited)}/{r.expected} "
+            f"| {r.facts_found}/{r.facts_total} | {r.seconds:.1f} |"
         )
     return "\n".join(lines) + "\n"
