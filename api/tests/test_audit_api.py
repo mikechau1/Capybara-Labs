@@ -265,6 +265,38 @@ def test_documents_are_named_by_title_and_chunk_text_never_appears(
     assert cross["document_titles"] == {str(log.fin_doc.id): "Q4 vendor payments hold"}
 
 
+def test_an_owner_sees_only_their_department_in_a_ticket_counts_detail(
+    db: Session, db_client: TestClient
+):
+    # A ticket count (card M4-08) names every department it counted in `detail`; an owner
+    # sees only their own, as with the pools.
+    eng_tickets = Pool(
+        department="engineering", source_type=SourceType.TICKETS, sensitivity=Sensitivity.PUBLIC
+    )
+    metric = {
+        "name": "ticket_count_by_department",
+        "params": {"status": "open"},
+        "departments_counted": ["engineering", "finance"],
+    }
+    event = record(
+        db,
+        AuditEventCreate.by(
+            DEV_USERS["eng.member"],
+            "chat",
+            question="How many open tickets does each team have?",
+            pools_searched=[eng_tickets, FIN_TICKETS],
+            detail={"fell_back": False, "metric": metric},
+        ),
+    )
+    db.commit()
+
+    finance = _one(_get(db_client, "fin.owner"), event)["detail"]
+    engineering = _one(_get(db_client, "eng.owner"), event)["detail"]
+    assert finance == {"fell_back": False, "metric": metric | {"departments_counted": ["finance"]}}
+    assert engineering["metric"]["departments_counted"] == ["engineering"]
+    assert _one(_get(db_client, "app.admin"), event)["detail"]["metric"] == metric
+
+
 def test_events_without_chunks_have_no_titles(log: Log, db_client: TestClient):
     assert _one(_get(db_client, "app.admin"), log.grant_created)["document_titles"] == {}
 

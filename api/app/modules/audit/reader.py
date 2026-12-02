@@ -5,9 +5,10 @@
   their department's part: its pools, its chunks and the grants it owns. `departments` holds the
   departments of the pools searched and used plus any named explicitly, never those that were
   only denied (audit/writer.py), so a planner's guess never shows a question to another
-  department's owner. Who acted, the question and `detail` stay whole: the owners of the
-  departments involved may read the question (card M3-07), and `detail` holds only ids and
-  small facts (AuditEventCreate).
+  department's owner. Who acted and the question stay whole: the owners of the departments
+  involved may read the question (card M3-07). `detail` holds only ids and small facts
+  (AuditEventCreate) and stays whole too, except a ticket count's list of the departments it
+  counted (card M4-08), which is cut to the owner's own like the pools.
 - Everyone else is refused (403), and so is an owner who asks for another department's events.
 
 Events come newest first, at most `limit` of them. `at` is the insert time, not the commit time
@@ -99,8 +100,19 @@ def _trimmed(event: AuditEventView, department: str, owned: set[uuid.UUID]) -> A
             "chunks_cited": mine(event.chunks_cited),
             "grant_ids": [g for g in event.grant_ids if g in owned],
             "departments": [department],
+            "detail": _detail_for(event.detail, department),
         }
     )
+
+
+def _detail_for(detail: dict, department: str) -> dict:
+    """`detail` as an owner sees it. A ticket count (card M4-08) lists every department it
+    counted in `detail["metric"]["departments_counted"]`; an owner sees only their own."""
+    metric = detail.get("metric")
+    if not isinstance(metric, dict) or not isinstance(metric.get("departments_counted"), list):
+        return detail
+    counted = [d for d in metric["departments_counted"] if d == department]
+    return detail | {"metric": metric | {"departments_counted": counted}}
 
 
 def _grants_owned_by(db: Session, department: str, ids: set[uuid.UUID]) -> set[uuid.UUID]:
