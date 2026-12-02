@@ -14,7 +14,9 @@ milestone demo. It asks the real model about 50 times, so it isn't in CI.
 
 1. Start the API on a **freshly seeded** demo company: seed, ingest, no grants (README, "Loading
    company data"). Use `AUTH_MODE=dev`, the real embedder, and `LLM_PROVIDER=claude_code` (see
-   [docs/llm-provider.md](../docs/llm-provider.md)).
+   [docs/llm-provider.md](../docs/llm-provider.md)). Turn the chat rate limit off with
+   `CHAT_RATE_LIMIT_PER_MINUTE=0` (card M5-03). A run asks about 12 questions a minute, and
+   several come from the same asker.
 2. From the repo root, with the API's environment:
 
    ```bash

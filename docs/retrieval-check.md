@@ -5,6 +5,63 @@ How well answers find the right sources, measured with the 25 golden questions i
 run it and what each measure means. Run it before each milestone demo and add the numbers here,
 newest first, so a change in chunking, the planner or the model shows up as a change in these.
 
+## Second run: Sonnet plans, 2026-12-02
+
+**What changed from the baseline:** the planner. Sonnet plans at effort `low`, where Haiku did. The answer step, the data and the questions are the same.
+- **Code:** `skeleton` at `45bf97f`, with #48–#53 merged in locally. That includes #50 (answer rule 7) and #51 (a follow-up question planned by its own words). The chat rate limit (#53) was off (`CHAT_RATE_LIMIT_PER_MINUTE=0`).
+- **Model:** Claude Code 2.1.334. Sonnet plans at effort `low` and answers at effort `medium`. `LLM_TIMEOUT_SECONDS=8`.
+- **Data:** the same seeded and ingested company as the baseline: 6 sources, 39 documents, no grants.
+- **Cost:** 25 questions in 131.1 s, 50 model calls.
+
+| Step | Median | Slowest | Output tokens, all calls |
+|---|---|---|---|
+| Plan | 1.7 s | 1.9 s | 3,804 |
+| Answer | 3.3 s | 5.2 s | 6,111 |
+
+| Measure | Result | Baseline |
+|---|---|---|
+| Retrieval hit rate | 14/18 (78%) | 14/18 |
+| Retrieval recall | 17/26 (65%) | 17/26 |
+| Expected documents cited | 17/26 (65%) | 17/26 |
+| Citation validity | 25/25 (100%) | 25/25 |
+| Denials named | 2/5 (40%) | 1/5 |
+| Facts in the answers | 19/23 (83%) | 19/23 |
+| Leaks | 0 | 0 |
+| Ticket counts with a fitting metric | 2/2 (100%) | 2/2 |
+| Requests that failed | 0 of 25 | 0 of 25 |
+
+**Misses:** 9, all "bad plan" (the baseline had 6 bad plan, 3 bad chunking).
+
+| Question | Asker | Missed |
+|---|---|---|
+| rate-limit | eng.member | #eng-general on 2026-11-18 |
+| vendor-pay-day | eng.manager | #fin-announcements on 2026-11-17 |
+| bank-rejects-files | eng.member | ERP payment export migration; #eng-payments: ENG-412: export pain.001 v03 |
+| v03-flag | eng.manager | #eng-payments: ENG-412: export pain.001 v03 |
+| key-rotated | eng.owner | Security incident postmortem: staging API key |
+| bank-change-fraud | fin.owner | Vendor bank change fraud attempt |
+| blocking-payments-engineering | eng.member | ERP payment export migration |
+| blocking-payments-finance | fin.member | Q4 vendor payments hold |
+
+Denials not shown: engineering/docs for export-job-time-finance and blocking-payments-finance; finance/docs for blocking-payments-engineering.
+
+### What this run says
+
+1. **Sonnet names the department far more often, but picks source types too narrowly.**
+   - salary-budget-other-owner now shows "no access to Finance docs".
+   - On the worked example, Engineering's member asking "What's blocking the Q4 vendor payments?" is now told they have no access to Finance's Discord and tickets.
+   - But 9 of the 25 questions searched no docs at all (from their audit events). For the 3 ticket questions that is right. The other 6 need a document: bank-rejects-files, key-rotated, bank-change-fraud and bank-change-fraud-member, and both sides of the worked example. All 6 searched only Discord and tickets.
+   - So the document was missed, and the docs pool was never denied either: 2 of the 3 denials not shown.
+   - The third, export-job-time-finance, searched Finance's own pools and didn't name Engineering, whose job it is.
+2. **So the next change belongs in the planner's rules (card M3-03), not the model:**
+   - keep `source_type` null unless the question names a kind of source;
+   - name the department a topic belongs to.
+
+   The plan example, which uses `"source_type": "tickets"`, may be steering it. Measure that change with this set.
+3. **#50 holds:** both managers got their own restricted documents' facts (production-access 2/2, salary-budget 1/1). The 4 missing facts are all from the bad plans above.
+4. **Sonnet planning costs no time.** It was faster than Haiku (median 1.7 s against 2.0 s), with 40% fewer output tokens.
+5. **Every answer was in English.** The Spanish answer seen once in the baseline didn't come back.
+
 ## Baseline: 2026-12-02
 
 **Setup:**
