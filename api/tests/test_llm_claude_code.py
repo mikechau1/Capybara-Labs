@@ -38,6 +38,7 @@ PLAN = {
 ANSWER = {"text": "37 invoices are on hold [1].", "cited": [1]}
 CHUNK = RetrievedChunk(
     chunk_id="c-1",
+    document_id="d-1",
     text="SECRET-CHUNK 37 invoices are on hold.",
     document_title="Q4 vendor payments hold",
     department="finance",
