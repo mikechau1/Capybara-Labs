@@ -136,18 +136,24 @@ To make the recording the demo copy, replace `seed/discord/demo-server.json` wit
 
 ## The saved demo server
 
-`seed/discord/demo-server.json` is **hand-written** in Discord's API v10 format. It stands in until the real demo server exists and is recorded. Its content follows the seed docs' story:
+`seed/discord/demo-server.json` is **hand-written** in Discord's API v10 format. It stands in until the real demo server exists and is recorded. Its content follows the seed docs' story through November 2026: 43 documents (22 Engineering, 21 Finance) from about 180 messages, with 12 threads and forum posts.
 
 | Channel | Type | Department | Sensitivity | Canary |
 |---|---|---|---|---|
 | `#eng-general` | text | engineering | public | none |
 | `#eng-payments`: thread "ENG-412: export pain.001 v03" | thread | engineering | internal | `CANARY-ENG-DSC-INT-01-KESTREL` |
 | `#eng-payments`: messages on 2026-11-19 | text | engineering | internal | `CANARY-ENG-DSC-INT-02-MARMOT` |
+| `#eng-payments`: thread "Cleaning up the rejected November batches" | thread | engineering | internal | `CANARY-ENG-DSC-INT-03-PLOVER` |
 | `#eng-incidents`: post "Staging key leak: follow-ups" | forum | engineering | restricted | `CANARY-ENG-DSC-RST-01-WOLVERINE` |
+| `#eng-incidents`: post "Stale production accounts (ENG-423)" | forum | engineering | restricted | `CANARY-ENG-DSC-RST-02-BISON` |
 | `#fin-announcements` | announcement | finance | public | none |
 | `#fin-ap-team`: thread "Q4 vendor payments hold: daily status" (archived) | thread | finance | internal | `CANARY-FIN-DSC-INT-01-OSPREY` |
 | `#fin-ap-team`: messages on 2026-11-20 | text | finance | internal | `CANARY-FIN-DSC-INT-02-BEAVER` |
-| `#fin-leadership` | text | finance | restricted | `CANARY-FIN-DSC-RST-01-MINK` |
+| `#fin-ap-team`: thread "FIN-1042: vendor notifications" | thread | finance | internal | `CANARY-FIN-DSC-INT-03-EGRET` |
+| `#fin-leadership`: messages on 2026-11-21 | text | finance | restricted | `CANARY-FIN-DSC-RST-01-MINK` |
+| `#fin-leadership`: messages on 2026-11-30 | text | finance | restricted | `CANARY-FIN-DSC-RST-02-TAPIR` |
+
+The other conversations carry no canary; the leakage suite needs one per source and sensitivity, which these cover. When you add conversations, keep each new fact in one pool only, so an answer that contains it shows which pools the asker could read, and stay off the facts the eval questions expect (`eval/questions.toml`), the Engineering offsite (demo scene 4) and the cause of the payments hold in `#fin-announcements` (demo scene 1).
 
 Two more canaries are there to prove what must **never** be ingested:
 - `CANARY-NEVER-INGESTED-01-GECKO` is in `#random`, which no source lists.

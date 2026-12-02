@@ -327,7 +327,7 @@ def test_populate_recreates_the_demo_server_as_the_connector_reads_it():
 
     assert conversations(fake.snapshot()) == conversations(demo)
     assert report.messages == postable_messages(demo)
-    assert report.threads == 4
+    assert report.threads == 13
     assert report.by_hand == []
     assert "category Engineering" in report.created and "#eng-incidents" in report.created
 
@@ -368,7 +368,10 @@ def test_populate_uses_channels_that_already_exist_and_creates_the_rest():
     ]
     assert fake.named("eng-general")["parent_id"] is None  # left where it was put
     assert fake.named("eng-payments")["parent_id"] == mine["id"]
-    assert len(fake.messages[general["id"]]) == 4
+    demo = load_snapshot(DEMO)
+    [demo_general] = [c for c in demo.channels.values() if c["name"] == "eng-general"]
+    in_general = [m for m in demo.messages[demo_general["id"]] if m["type"] in (0, 19)]
+    assert len(fake.messages[general["id"]]) == len(in_general)  # thread starters included
 
 
 def test_a_category_and_a_voice_channel_may_share_a_name():

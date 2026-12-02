@@ -26,6 +26,7 @@ from app.modules.sources.connectors.discord import (
     merge_snapshots,
 )
 from app.modules.sources.connectors.discord_snapshot import (
+    PUBLIC_THREAD,
     ReplayLog,
     Snapshot,
     SnapshotError,
@@ -487,12 +488,13 @@ def test_recording_saves_only_what_the_source_may_read_and_replays_the_same():
     recording = original.record()
 
     names = {c["name"] for c in recording.channels.values()}
-    assert names == {
-        "eng-payments",
-        "ENG-412: export pain.001 v03",
-        "eng-incidents",
-        "Staging key leak: follow-ups",
+    public_threads = {
+        c["name"]
+        for c in snapshot.channels.values()
+        if c.get("parent_id") in listed and c["type"] == PUBLIC_THREAD
     }
+    assert {"ENG-412: export pain.001 v03", "Staging key leak: follow-ups"} <= public_threads
+    assert names == {"eng-payments", "eng-incidents"} | public_threads
     assert "contractor rates" not in names and "random" not in names
     replayed = connector(parse_snapshot(recording.to_json()), listed)
     assert [(i.external_id, i.text) for i in replayed.fetch(None)] == [
@@ -505,7 +507,11 @@ def test_recordings_merge_and_refuse_another_server():
     eng = connector(demo, {named(demo, "eng-general")["id"]: None}).record()
     fin = connector(demo, {named(demo, "fin-leadership")["id"]: None}).record()
     merged = merge_snapshots(eng, fin)
-    assert {c["name"] for c in merged.channels.values()} == {"eng-general", "fin-leadership"}
+    channels = merged.channels.values()
+    rooms = {c["name"] for c in channels if "thread_metadata" not in c}
+    assert rooms == {"eng-general", "fin-leadership"}
+    threads = [c for c in channels if "thread_metadata" in c]
+    assert threads and {c["parent_id"] for c in threads} == {named(demo, "eng-general")["id"]}
     with pytest.raises(SnapshotError):
         merge_snapshots(eng, load_snapshot(EDGE))
 
@@ -536,14 +542,23 @@ def _ingest_seeded_discord(db: Session) -> dict[str, pipeline.IngestReport]:
 def test_demo_server_threads_are_searchable_with_links_back_to_discord(db: Session):
     reports = _ingest_seeded_discord(db)
     assert {name: r.added for name, r in reports.items()} == {
-        "engineering-discord": 5,
-        "finance-discord": 4,
+        "engineering-discord": 22,
+        "finance-discord": 21,
     }
     threads = db.scalars(select(Document).where(Document.external_id.like("thread:%"))).all()
     assert {d.title for d in threads} == {
+        "#eng-general: API v1 sunset: support questions",
+        "#eng-general: Release 2026.24 checklist",
         "#eng-payments: ENG-412: export pain.001 v03",
+        "#eng-payments: Cleaning up the rejected November batches",
+        "#eng-payments: Removing the v03 writer after the bank upgrade",
         "#eng-incidents: Staging key leak: follow-ups",
+        "#eng-incidents: Stale production accounts (ENG-423)",
+        "#eng-incidents: Export run failed: outbox bucket permission on the new pool",
+        "#eng-incidents: Secret scanner now blocks pushes: first week",
         "#fin-ap-team: Q4 vendor payments hold: daily status",
+        "#fin-ap-team: FIN-1049: Northwind waiver in writing",
+        "#fin-ap-team: FIN-1042: vendor notifications",
     }
     guild = load_snapshot(DEMO).guild["id"]
     for doc in threads:
@@ -557,7 +572,7 @@ def test_demo_server_threads_are_searchable_with_links_back_to_discord(db: Sessi
 def test_discord_canaries_are_searchable_only_in_their_own_pool(db: Session):
     _ingest_seeded_discord(db)
     rows = [c for c in read_inventory() if c.source_type == SourceType.DISCORD]
-    assert len(rows) == 6
+    assert len(rows) == 10
     for canary in rows:
         found = db.execute(
             select(Chunk.department_id, Chunk.source_type, Chunk.sensitivity, Document.external_id)
@@ -595,7 +610,7 @@ def test_a_new_message_re_ingests_only_its_thread_and_a_dropped_channel_leaves(
         return pipeline.ingest_source(db, src, DiscordConnector.from_config(config, root=tmp_path))
 
     config = copy.deepcopy(dict(src.config))
-    assert run(config).added == 5
+    assert run(config).added == 22
 
     when = datetime.fromisoformat("2026-11-22T10:00:00+00:00")
     add_message(data, "ENG-412: export pain.001 v03", "First v03 batch accepted by the bank.", when)
@@ -607,6 +622,6 @@ def test_a_new_message_re_ingests_only_its_thread_and_a_dropped_channel_leaves(
     general = next(c["id"] for c in data["channels"] if c["name"] == "eng-general")
     del config["channels"][general]  # taken off the allow list
     report = run(config)
-    assert report.removed == 2  # its two day documents
+    assert report.removed == 11  # its nine day documents and its two threads
     live = db.scalars(select(Document.title).where(~Document.deleted)).all()
     assert not any(title.startswith("#eng-general") for title in live)
