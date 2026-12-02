@@ -6,8 +6,13 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /srv
-COPY pyproject.toml .
-RUN pip install --no-cache-dir .
+# Every package at an exact version (requirements-lock.txt), installed exactly as listed and
+# nothing else (--no-deps), then checked (card M5-03). The UI itself isn't installed: it runs
+# from this folder, so pip never resolves anything here. tests/test_lock.py checks the lock
+# agrees with pyproject.toml.
+COPY requirements-lock.txt .
+RUN pip install --no-cache-dir --no-deps -r requirements-lock.txt \
+    && pip check
 
 COPY . .
 EXPOSE 8501

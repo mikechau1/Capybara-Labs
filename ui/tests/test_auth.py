@@ -110,7 +110,9 @@ def test_signed_in_user_calls_the_api_with_their_token(oidc, monkeypatch):
     api = FakeApi()
     at = run_app(SIGNED_IN, api, monkeypatch)
     assert not at.exception
-    assert api.headers[0] == {"Authorization": "Bearer the-token"}
+    assert api.headers[0]["Authorization"] == "Bearer the-token"
+    # Nothing else, apart from the call's request ID (card M5-03).
+    assert set(api.headers[0]) == {"Authorization", "X-Request-ID"}
 
 
 def test_header_shows_name_department_and_role(oidc, monkeypatch):

@@ -131,6 +131,7 @@ ruff check . && ruff format --check .
 | `main.py`, `config.py` | App factory, settings | M1-03 |
 | `shared/types.py` | Roles, sensitivity, pools, the user type | shared |
 | `shared/embeddings.py` | Text to vectors | M2-03 |
+| `shared/readiness.py` | `GET /ready`: database and Keycloak ([docs/operations.md](docs/operations.md)) | M5-03 |
 | `modules/auth/` | Token validation, demo users, `/me` | M1-05, M1-06 |
 | `modules/policies/scope.py` | Who may read which pools | M2-02 |
 | `modules/policies/router.py` | Grants API; access requests API | M4-01; M4-04 |
@@ -144,6 +145,7 @@ ruff check . && ruff format --check .
 | `modules/chat/answering.py` | Answer step: checks every citation | M3-04 |
 | `modules/chat/pipeline.py` | The fixed question pipeline | M3-03, M3-05 |
 | `modules/chat/router.py` | `/chat`, conversations | M3-05, M3-06 |
+| `modules/chat/rate_limit.py` | Questions per user per minute | M5-03 |
 | `modules/audit/` | Audit writer; audit API | M3-07; M4-03 |
 | `modules/notify/` | Discord webhook to department owners | M4-06 |
 | `*/models.py` | Database tables (after M1-04) | M2-01 and the module's cards |
@@ -197,7 +199,8 @@ Pages each role sees (hiding is a convenience; the API enforces permissions):
 | `infra/keycloak/` | Realm export | M1-05 |
 | `seed/` | Mock company data and the canary inventory | M2-06, M4-07, M4-09 |
 | `eval/` | Golden questions and the retrieval check, run by hand ([docs/retrieval-check.md](docs/retrieval-check.md)) | M5-01 |
-| `.github/workflows/ci.yml` | Lint, dependency scan and tests on every pull request | M1-08, M1-09 |
+| `.github/workflows/ci.yml` | Lint, dependency scan, secrets scan and tests on every pull request | M1-08, M1-09, M5-03 |
+| `.gitleaks.toml` | The secrets scan's allowlist ([docs/operations.md](docs/operations.md)) | M5-03 |
 | `.github/workflows/dependency-scan.yml` | Daily scan of Python packages and Docker images | M1-09 |
 
 ## Demo users (dev mode)

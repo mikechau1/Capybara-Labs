@@ -6,10 +6,12 @@ not this file; only touch this list when you create a new module.
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from typing import Annotated
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
+from fastapi.responses import JSONResponse
 
-from app.config import get_settings
+from app.config import Settings, get_settings
 from app.db import get_engine
 from app.modules.audit.router import router as audit_router
 from app.modules.auth.router import router as auth_router
@@ -18,6 +20,7 @@ from app.modules.policies.router import router as policies_router
 from app.modules.sources.router import router as sources_router
 from app.shared.errors import install_error_handlers
 from app.shared.logs import RequestContextMiddleware, configure_logging
+from app.shared.readiness import readiness
 
 API_PREFIX = "/api/v1"
 
@@ -41,11 +44,16 @@ def create_app() -> FastAPI:
     install_error_handlers(app)
     # Added last, so it runs first: every request, error or not, gets an ID and a log line.
     app.add_middleware(RequestContextMiddleware)
-    # TODO(M5-03): readiness check that covers the database and Keycloak.
 
     @app.get("/health", tags=["ops"])
     def health() -> dict[str, str]:
         return {"status": "ok"}
+
+    # Whether it can serve requests: database and Keycloak (card M5-03, shared/readiness.py).
+    @app.get("/ready", tags=["ops"])
+    def ready(settings: Annotated[Settings, Depends(get_settings)]) -> JSONResponse:
+        status, body = readiness(settings)
+        return JSONResponse(body, status_code=status)
 
     for router in ROUTERS:
         app.include_router(router, prefix=API_PREFIX)
