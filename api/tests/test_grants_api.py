@@ -55,7 +55,9 @@ def _grant_count(db: Session) -> int:
 
 
 def _events(db: Session) -> list[audit_models.AuditEvent]:
-    return list(db.scalars(select(audit_models.AuditEvent)))
+    """In the order they were recorded. Without ORDER BY, Postgres may return rows in any order."""
+    event = audit_models.AuditEvent
+    return list(db.scalars(select(event).order_by(event.at, event.id)))
 
 
 def _request_ends(db: Session) -> None:
