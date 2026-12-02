@@ -21,7 +21,7 @@ from sqlalchemy.orm import Session
 from app.modules.sources import cli, pipeline
 from app.modules.sources.chunking import MAX_WORDS, embedding_input
 from app.modules.sources.connectors.base import SourceItem
-from app.modules.sources.connectors.discord import DiscordConnector
+from app.modules.sources.connectors.discord import DiscordConnector, DiscordError
 from app.modules.sources.connectors.docs import DocsConnector
 from app.modules.sources.models import Chunk, Document, Source
 from app.modules.sources.pipeline import IngestError, SourceBusy, UnknownSource
@@ -644,6 +644,33 @@ def test_a_source_whose_connector_cannot_be_built_is_marked_failed(db: Session, 
     )
 
 
+@pytest.mark.parametrize(
+    ("error", "shown"),
+    [
+        (DiscordError("replay file 'x.json' must be inside the repo"), "replay file 'x.json'"),
+        (ValueError("text from a document"), "ValueError (details in the ingest logs)"),
+    ],
+)
+def test_any_failure_to_build_a_connector_marks_the_source_failed(
+    db: Session, monkeypatch, error, shown
+):
+    # Not only IngestError: the Discord connector's config errors are ConnectorErrors, and the
+    # Sources page (card M4-10) must still show the source as failed.
+    src = make.source(db, name="broken")
+
+    def connector_for(source):
+        raise error
+
+    monkeypatch.setattr(pipeline, "open_session", lambda: nullcontext(db))
+    monkeypatch.setattr(pipeline, "connector_for", connector_for)
+    with pytest.raises(type(error)):
+        pipeline.run_ingest("broken")
+    db.refresh(src)
+    assert src.last_sync_status == "failed"
+    assert src.last_error.startswith(shown)
+    assert "text from a document" not in src.last_error
+
+
 def test_run_all_carries_on_after_a_failing_source(db: Session, wired):
     make.source(db, name="a-broken")
     make.source(db, name="b-docs")
@@ -653,6 +680,42 @@ def test_run_all_carries_on_after_a_failing_source(db: Session, wired):
 
     assert [(r.source, r.ok) for r in reports] == [("a-broken", False), ("b-docs", True)]
     assert reports[1].added == 1
+
+
+def test_run_all_skips_a_source_already_being_synced(db: Session, db_engine: Engine, wired, capsys):
+    # A "Sync now" (card M4-10) still running when the scheduler comes round: skipped, not failed.
+    busy = make.source(db, name="a-busy")
+    make.source(db, name="b-docs")
+    wired["a-busy"] = FakeConnector(item("x"))
+    wired["b-docs"] = FakeConnector(item("y"))
+    with db_engine.connect() as other:
+        other.execute(text("SELECT pg_advisory_lock(:k)"), {"k": pipeline._lock_key(busy.id)})
+        try:
+            reports = pipeline.run_all()
+            assert cli.main(["--all"]) == 0
+        finally:
+            other.execute(text("SELECT pg_advisory_unlock_all()"))
+
+    assert [(r.source, r.ok, r.busy) for r in reports] == [
+        ("a-busy", True, True),
+        ("b-docs", True, False),
+    ]
+    assert reports[0].summary() == "a-busy: skipped, it is already being synced"
+    assert "a-busy: skipped" in capsys.readouterr().out
+    db.refresh(busy)
+    assert busy.last_sync_status == "never"  # the skipped run touched nothing
+
+
+def test_ingesting_now_reads_the_source_locks(db: Session, db_engine: Engine):
+    running, idle = make.source(db), make.source(db)
+    assert pipeline.ingesting_now(db, [running.id, idle.id]) == set()
+    with db_engine.connect() as other:
+        other.execute(text("SELECT pg_advisory_lock(:k)"), {"k": pipeline._lock_key(running.id)})
+        try:
+            assert pipeline.ingesting_now(db, [running.id, idle.id]) == {running.id}
+        finally:
+            other.execute(text("SELECT pg_advisory_unlock_all()"))
+    assert pipeline.ingesting_now(db, [running.id, idle.id]) == set()
 
 
 def test_the_command_prints_a_line_per_source_and_exits_1_on_any_failure(db, wired, capsys):
