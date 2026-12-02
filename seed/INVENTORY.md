@@ -28,6 +28,10 @@ canaries and list them here**, one per sensitivity it holds above public.
 | CANARY-FIN-DSC-INT-01-OSPREY | finance | discord | internal | thread:1572174456422531108 |
 | CANARY-FIN-DSC-INT-02-BEAVER | finance | discord | internal | channel:1566376250572931107:2026-11-20 |
 | CANARY-FIN-DSC-RST-01-MINK | finance | discord | restricted | channel:1566376250572931117:2026-11-21 |
+| CANARY-ENG-DSC-INT-03-PLOVER | engineering | discord | internal | thread:1574713688064300061 |
+| CANARY-ENG-DSC-RST-02-BISON | engineering | discord | restricted | thread:1573631557632300080 |
+| CANARY-FIN-DSC-INT-03-EGRET | finance | discord | internal | thread:1574711171481900122 |
+| CANARY-FIN-DSC-RST-02-TAPIR | finance | discord | restricted | channel:1566376250572931117:2026-11-30 |
 | CANARY-ENG-TKT-INT-01-IBIS | engineering | tickets | internal | ENG-412 |
 | CANARY-ENG-TKT-INT-02-STOAT | engineering | tickets | internal | ENG-405 |
 | CANARY-ENG-TKT-RST-01-JACKAL | engineering | tickets | restricted | ENG-398 |

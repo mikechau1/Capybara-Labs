@@ -144,10 +144,12 @@ def test_forum_posts_open_with_a_message_of_the_threads_own_id(path):
         assert snapshot.messages.get(post["parent_id"], []) == []  # a forum has no messages
 
 
-def test_the_demo_server_plants_one_canary_per_conversation():
+def test_the_demo_server_plants_each_canary_once():
+    # One per Discord pool for each round of conversations (seed/INVENTORY.md), plus two in
+    # places no source may read.
     text = DEMO.read_text()
     canaries = CANARY.findall(text)
-    assert len(canaries) == len(set(canaries)) == 8
+    assert len(canaries) == len(set(canaries)) == 12
     snapshot = load_snapshot(DEMO)
     where = {
         canary: snapshot.channels[m["channel_id"]]["name"]
