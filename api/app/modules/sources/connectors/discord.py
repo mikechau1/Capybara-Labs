@@ -35,10 +35,17 @@ in such a thread is picked up when the thread next changes, or by `ingest --full
 Errors an admin can fix (a refused token, a channel the bot can't see) are `ConnectorError`s:
 they fail the run, which keeps every stored document, and never quote message text.
 
-Record a saved copy of what a source can read (test fixtures, demo fallback):
+Commands (`python -m app.modules.sources.connectors.discord <command>`):
 
-    python -m app.modules.sources.connectors.discord record --source engineering-discord \\
-        --out seed/discord/demo-server.json      # merges into the file if it exists
+    populate --guild <server id>     # post the demo conversations into an empty server
+                                     # (discord_populate.py; needs a separate seeder bot)
+    connect --source engineering-discord --guild <server id>
+                                     # read that server live: finds the source's channels by
+                                     # name, checks the bot can read them, drops "replay"
+    record --source engineering-discord --out recording.json
+                                     # a saved copy of what the source can read (test
+                                     # fixtures, demo fallback); merges into the file if it
+                                     # exists and is from the same server
 """
 
 import argparse
@@ -114,21 +121,7 @@ class DiscordConnector:
     @classmethod
     def from_config(cls, config: dict[str, Any], *, root: Path | None = None) -> "DiscordConnector":
         """Build from a source's config (see the module docstring)."""
-        guild_id = config.get("guild_id")
-        channels = config.get("channels")
-        if not isinstance(guild_id, str) or not guild_id.isdigit():
-            raise DiscordError("the source config needs a guild_id (the server ID, as a string)")
-        if not isinstance(channels, dict) or not channels:
-            raise DiscordError("the source config needs a non-empty channels list")
-        rules: dict[str, ChannelRule] = {}
-        for channel_id, rule in channels.items():
-            if not str(channel_id).isdigit() or not isinstance(rule, dict):
-                raise DiscordError(f"channel {channel_id!r} in the config is not a channel ID")
-            label = rule.get("sensitivity")
-            if label is not None and label not in {s.value for s in Sensitivity}:
-                raise DiscordError(f"channel {channel_id} has an unknown sensitivity {label!r}")
-            rules[str(channel_id)] = ChannelRule(Sensitivity(label) if label else None)
-
+        guild_id, rules = _parse_config(config)
         settings = get_settings()
         if config.get("replay"):
             snapshot = _load_replay(str(config["replay"]), root or REPO_ROOT)
@@ -268,6 +261,94 @@ class DiscordConnector:
             recorded_at=datetime.now(UTC).isoformat(),
             source="Recorded from Discord with `discord record` (card M4-09).",
         )
+
+
+def _parse_config(config: dict[str, Any]) -> tuple[str, dict[str, ChannelRule]]:
+    guild_id = config.get("guild_id")
+    channels = config.get("channels")
+    if not isinstance(guild_id, str) or not guild_id.isdigit():
+        raise DiscordError("the source config needs a guild_id (the server ID, as a string)")
+    if not isinstance(channels, dict) or not channels:
+        raise DiscordError("the source config needs a non-empty channels list")
+    rules: dict[str, ChannelRule] = {}
+    for channel_id, rule in channels.items():
+        if not str(channel_id).isdigit() or not isinstance(rule, dict):
+            raise DiscordError(f"channel {channel_id!r} in the config is not a channel ID")
+        label = rule.get("sensitivity")
+        if label is not None and label not in {s.value for s in Sensitivity}:
+            raise DiscordError(f"channel {channel_id} has an unknown sensitivity {label!r}")
+        rules[str(channel_id)] = ChannelRule(Sensitivity(label) if label else None)
+    return guild_id, rules
+
+
+# Connecting a source to a live server
+
+
+def connect(
+    config: dict[str, Any],
+    guild_id: str,
+    client: Callable[[], httpx.Client],
+    *,
+    root: Path | None = None,
+    sleep: Callable[[float], None] = time.sleep,
+) -> dict[str, Any]:
+    """The config that reads the same channels, found by name, live on server `guild_id`.
+
+    The names come from the source's replay file, or from Discord if it is already live. Each
+    channel keeps its rule (its sensitivity). Every channel is read once before anything is
+    returned, so a missing permission shows up here rather than in the next sync. The config
+    that comes back has no "replay": the source reads Discord from then on, and the seed leaves
+    it alone. Raises DiscordError, naming what to fix, and changes nothing.
+    """
+    if not guild_id.isdigit():
+        raise DiscordError(f"{guild_id!r} is not a server ID (a long number)")
+    _, rules = _parse_config(config)
+    old_rules: dict[str, Any] = config["channels"]
+    with client() as api:
+        reader = _Reader(api, guild_id, sleep)
+        if config.get("replay"):
+            saved = _load_replay(str(config["replay"]), root or REPO_ROOT).channels
+            names = {cid: saved[cid]["name"] for cid in rules if cid in saved}
+            unknown = sorted(set(rules) - set(names))
+            if unknown:
+                raise DiscordError(f"channels {unknown} are not in the replay file")
+        else:
+            names = {cid: reader.channel(cid).get("name", "") for cid in rules}
+
+        try:
+            server = reader.get(f"/guilds/{guild_id}/channels", None)
+        except DiscordError as exc:
+            raise DiscordError(
+                f"can't list the channels of server {guild_id}; is the bot in it? ({exc})"
+            ) from None
+        found: dict[str, list[str]] = defaultdict(list)
+        for channel in server:
+            if channel.get("type") in READABLE_CHANNELS:
+                found[channel["name"]].append(channel["id"])
+        missing = sorted(n for n in names.values() if not found.get(n))
+        if missing:
+            raise DiscordError(
+                "server {} has no text, announcement or forum channel named {}".format(
+                    guild_id, ", ".join(f"#{n}" for n in missing)
+                )
+            )
+        twice = sorted(n for n in names.values() if len(found[n]) > 1)
+        if twice:
+            raise DiscordError(
+                "server {} has more than one channel named {}; rename all but one".format(
+                    guild_id, ", ".join(f"#{n}" for n in twice)
+                )
+            )
+
+        channels = {found[names[old]][0]: dict(old_rules[old]) for old in rules}
+        for channel_id in channels:  # read each once: View Channels and Read Message History
+            if reader.channel(channel_id).get("type") == FORUM:
+                reader.get(f"/channels/{channel_id}/threads/archived/public", channel_id, limit=2)
+            else:
+                reader.get(f"/channels/{channel_id}/messages", channel_id, limit=1)
+
+    kept = {k: v for k, v in config.items() if k not in ("replay", "guild_id", "channels")}
+    return kept | {"guild_id": guild_id, "channels": channels}
 
 
 # Talking to Discord
@@ -525,30 +606,96 @@ def main(argv: list[str] | None = None) -> int:
     record = commands.add_parser("record", help="save what a Discord source can read")
     record.add_argument("--source", required=True, help="name of a registered Discord source")
     record.add_argument("--out", required=True, help="snapshot file; merged into if it exists")
+    connect_cmd = commands.add_parser(
+        "connect", help="point a Discord source at a live server, finding its channels by name"
+    )
+    connect_cmd.add_argument("--source", required=True, help="name of a registered Discord source")
+    connect_cmd.add_argument("--guild", required=True, help="the server ID")
+    populate = commands.add_parser(
+        "populate", help="post the demo conversations into an empty server, with a seeder bot"
+    )
+    populate.add_argument("--guild", required=True, help="the server ID")
+    populate.add_argument(
+        "--snapshot",
+        default=str(REPO_ROOT / "seed" / "discord" / "demo-server.json"),
+        help="snapshot to post (default: the saved demo server)",
+    )
     args = parser.parse_args(argv)
+    if args.command == "populate":
+        from app.modules.sources.connectors.discord_populate import populate_command
 
+        return populate_command(args.guild, Path(args.snapshot))
+    if args.command == "connect":
+        return _connect_command(args.source, args.guild)
+    return _record_command(args.source, Path(args.out))
+
+
+def _discord_source(db: Any, name: str) -> Any:
     from sqlalchemy import select
-    from sqlalchemy.orm import Session
 
-    from app.db import get_engine
     from app.modules.sources.models import Source
     from app.shared.types import SourceType
 
-    with Session(get_engine()) as db:
-        source = db.scalar(select(Source).where(Source.name == args.source))
+    source = db.scalar(select(Source).where(Source.name == name))
     if source is None or source.source_type != SourceType.DISCORD:
-        print(f"{args.source}: no Discord source with that name")
-        return 1
+        print(f"{name}: no Discord source with that name")
+        return None
+    return source
+
+
+def _record_command(name: str, out: Path) -> int:
+    from sqlalchemy.orm import Session
+
+    from app.db import get_engine
+
+    with Session(get_engine()) as db:
+        source = _discord_source(db, name)
+        if source is None:
+            return 1
+        config = dict(source.config)
     try:
-        snapshot = DiscordConnector.from_config(dict(source.config)).record()
+        snapshot = DiscordConnector.from_config(config).record()
     except ConnectorError as exc:
-        print(f"{args.source}: {exc}")
+        print(f"{name}: {exc}")
         return 1
-    out = Path(args.out)
     if out.exists():
-        snapshot = merge_snapshots(load_snapshot(out), snapshot)
+        try:
+            snapshot = merge_snapshots(load_snapshot(out), snapshot)
+        except SnapshotError as exc:
+            print(f"{name}: can't merge into {out}: {exc}. Record into a new file instead.")
+            return 1
     out.write_text(json.dumps(snapshot.to_json(), indent=2, ensure_ascii=False) + "\n")
-    print(f"{args.source}: saved {len(snapshot.channels)} channels and threads to {out}")
+    print(f"{name}: saved {len(snapshot.channels)} channels and threads to {out}")
+    return 0
+
+
+def _connect_command(name: str, guild_id: str) -> int:
+    from sqlalchemy.orm import Session
+
+    from app.db import get_engine
+
+    settings = get_settings()
+    if not settings.discord_bot_token:
+        print("DISCORD_BOT_TOKEN is not set (see docs/discord-setup.md)")
+        return 1
+    token = settings.discord_bot_token
+    with Session(get_engine()) as db:
+        source = _discord_source(db, name)
+        if source is None:
+            return 1
+        try:
+            config = connect(
+                dict(source.config), guild_id, lambda: _http(settings.discord_api_base, token)
+            )
+        except ConnectorError as exc:
+            print(f"{name}: {exc}")
+            return 1
+        source.config = config  # a whole new dict, so the change is saved
+        db.commit()
+    print(f"{name}: now reads server {guild_id} live:")
+    for channel_id, rule in config["channels"].items():
+        print(f"  {channel_id}  {rule.get('sensitivity') or '(source default)'}")
+    print(f"Ingest it now with: python -m app.modules.sources.cli --source {name}")
     return 0
 
 

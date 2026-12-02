@@ -2,7 +2,9 @@
 The pipeline (card M3-05) calls `plan_question`; the planner never sees company content.
 
     pools = describe_pools(department_names, available)     # e.g. {"finance/tickets": ...}
-    planned = plan_question(llm, question, pools, metrics={}, deadline=deadline)
+    planned = plan_question(
+        llm, question, pools, metrics=metrics.descriptions(), deadline=deadline
+    )  # metrics: retrieval.metrics
     planned.plan.sub_queries   # 1 to 3, each with a department and source type, or None (any)
     planned.plan.metric        # a metric name from `metrics`, or None (card M4-08)
     planned.fell_back          # True: the plan is the raw question over the whole scope

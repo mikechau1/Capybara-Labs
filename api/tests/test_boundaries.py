@@ -8,6 +8,10 @@ pipeline, card M2-04, checks which embedder made each document's chunks). Anythi
 read chunk content fails: `select(Chunk)`, `db.get(Chunk, ...)`, `Chunk.text`,
 `Chunk.embedding`, `Chunk.search`, `Chunk.__table__`, passing Chunk around, and raw SQL naming
 the chunks table.
+
+Since card ST-01 (row-level security), code that uses Chunk outside retrieval must also switch
+on chunk maintenance (`sources.models.allow_chunk_maintenance`), or its writes would see no
+rows.
 """
 
 import ast
@@ -82,6 +86,53 @@ def test_only_the_retrieval_module_reads_chunks():
             continue
         problems += violations(path.read_text(encoding="utf-8"), f"app/{relative}")
     assert problems == [], "only app/modules/retrieval/ may read chunks:\n" + "\n".join(problems)
+
+
+def needs_maintenance(source: str) -> bool:
+    """Whether `source` uses Chunk (to write it, or for bookkeeping) without switching on chunk
+    maintenance: under row-level security (card ST-01, migration 0008) its deletes and
+    bookkeeping reads would then silently see no chunks."""
+    tree = ast.parse(source)
+    uses_chunk = any(_names_chunk(node) for node in ast.walk(tree))
+    switches_on = any(
+        isinstance(node, ast.Call)
+        and (getattr(node.func, "id", None) or getattr(node.func, "attr", None))
+        in ("allow_chunk_maintenance", "keep_chunk_maintenance")
+        for node in ast.walk(tree)
+    )
+    return uses_chunk and not switches_on
+
+
+def test_code_that_writes_chunks_switches_on_chunk_maintenance():
+    missing = [
+        f"app/{path.relative_to(APP).as_posix()}"
+        for path in _app_modules()
+        if not path.relative_to(APP).as_posix().startswith(READERS)
+        and path.relative_to(APP).as_posix() != DEFINITION
+        and needs_maintenance(path.read_text(encoding="utf-8"))
+    ]
+    assert missing == [], (
+        "these use Chunk but never call sources.models.allow_chunk_maintenance(db), so under "
+        "row-level security their deletes and bookkeeping reads would see no chunks:\n"
+        + "\n".join(missing)
+    )
+
+
+@pytest.mark.parametrize(
+    ("snippet", "needs"),
+    [
+        ("db.execute(delete(Chunk).where(Chunk.document_id == d))", True),
+        (
+            "allow_chunk_maintenance(db)\ndb.execute(delete(Chunk).where(Chunk.document_id == d))",
+            False,
+        ),
+        ("models.allow_chunk_maintenance(db)\ndb.execute(insert(models.Chunk), rows)", False),
+        ("chunks = split(text)", False),
+        ("keep_chunk_maintenance(db)\ndb.execute(insert(Chunk), rows)", False),
+    ],
+)
+def test_the_maintenance_check(snippet: str, needs: bool):
+    assert needs_maintenance(snippet) is needs
 
 
 def test_the_check_sees_the_gateways_own_reads():

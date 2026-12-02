@@ -15,6 +15,9 @@ the place where access is enforced:
   `(department_id, source_type, sensitivity) IN (...)`. Nothing is fetched and filtered
   afterwards, so a limit can never hide an allowed chunk behind forbidden ones, and a forbidden
   chunk never leaves the database.
+- Underneath, the database enforces the same pools itself (card ST-01, migration 0008): the
+  gateway declares them for the transaction, and row-level security hides every other chunk
+  from the API's role, even if the WHERE clause above were wrong.
 
 Ranking is hybrid, by reciprocal rank fusion (RRF):
 - vector: cosine distance (`<=>`) between the query's embedding and each chunk's, over chunks
@@ -31,6 +34,7 @@ same data gives the same order.
 
 from collections.abc import Iterable
 
+import psycopg
 from pydantic import BaseModel
 from sqlalchemy import Select, func, literal_column, select, tuple_, union_all
 from sqlalchemy.orm import Session
@@ -81,7 +85,16 @@ def search(
         return []
     embedder = embedder or get_embedder()
     [vector] = embedder.embed([query])
-    rows = db.execute(_statement(pools, query, vector, embedder.model_id, k)).all()
+    # The second layer (card ST-01, migration 0008): the database shows the API's role only
+    # chunks in the pools named here, for this transaction, whatever the query's WHERE says.
+    _declare_pools(db, pools)
+    try:
+        rows = db.execute(_statement(pools, query, vector, embedder.model_id, k)).all()
+    finally:
+        # Nothing visible to whatever runs next in the transaction. (After a database error
+        # the transaction is aborted and the setting goes with it, so this isn't attempted.)
+        if db.in_transaction() and not _aborted(db):
+            _declare_pools(db, frozenset())
     return [
         RetrievedChunk(
             chunk_id=str(row.id),
@@ -102,6 +115,35 @@ def searchable_pools(scope: Scope, target_pools: Iterable[Pool] | None) -> froze
     if target_pools is None:
         return scope.pools
     return scope.pools & frozenset(target_pools)
+
+
+def _declare_pools(db: Session, pools: frozenset[Pool]) -> None:
+    """Sets the transaction's `app.scope_pools`, which the chunks table's row-level security
+    policy reads (migration 0008), and switches chunk maintenance off for the transaction, so
+    a search never sees more than its pools even where maintenance was on (also set for a
+    whole pooled connection). Transaction-local: both end with the transaction.
+
+    Department ids are slugs (departments.id_is_slug); one with "," or "/" could name other
+    pools in the setting's format, so it is refused."""
+    for p in pools:
+        if "," in p.department or "/" in p.department:
+            raise ValueError(f"not a department id: {p.department!r}")
+    value = ",".join(
+        f"{p.department}/{p.source_type.value}/{p.sensitivity.value}"
+        for p in sorted(pools, key=_order)
+    )
+    db.execute(
+        select(
+            func.set_config("app.scope_pools", value, True),
+            func.set_config("app.chunk_maintenance", "", True),
+        )
+    )
+
+
+def _aborted(db: Session) -> bool:
+    """Whether the session's transaction failed in the database and can only be rolled back."""
+    status = db.connection().connection.driver_connection.info.transaction_status
+    return status == psycopg.pq.TransactionStatus.INERROR
 
 
 def _allowed(pools: frozenset[Pool]):
