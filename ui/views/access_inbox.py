@@ -11,16 +11,17 @@ always ends) and says in plain words what becomes readable, with the Policies pa
 optional reason; the requester can't ask for the same thing again for 7 days.
 """
 
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import UTC, datetime, time, timedelta
 
 import streamlit as st
 
 from components.common import dev_label, show_api_error
 from core import api_client
-from views.policies import LEVELS, describe_grant
+from views.policies import LEVELS, describe_grant, earliest_day, latest_day
 
 DEFAULT_DAYS = 30
 MAX_NOTE = 1000
+UNREADABLE = "The access requests couldn't be read. Try again in a moment."
 
 
 def render() -> None:
@@ -28,13 +29,21 @@ def render() -> None:
     dev_label("M4-05")
     if flash := st.session_state.pop("inbox_flash", None):
         st.success(flash)
+    if refused := st.session_state.pop("inbox_refused", None):
+        st.error(refused)
     try:
         requests = api_client.get("/access-requests/inbox")
     except api_client.ApiError as err:
         show_api_error(err)
         return
+    except ValueError:  # a reply that isn't JSON (a proxy's page), as navigation.pending_count
+        st.error(UNREADABLE)
+        return
+    if not isinstance(requests, list) or not all(isinstance(r, dict) for r in requests):
+        st.error(UNREADABLE)
+        return
 
-    pending = [r for r in requests if r["status"] == "pending"]
+    pending = [r for r in requests if r.get("status") == "pending"]
     if not pending:
         st.caption("Nothing waiting for a decision.")
         return
@@ -61,10 +70,15 @@ def _render_request(req: dict) -> None:
             format_func=lambda s: f"{s.title()} or below",
             key=f"approve-level-{rid}",
         )
+        # UTC days, since the chosen day ends at 23:59:59 UTC, and only days the API accepts
+        # (views/policies.py: at least 5 minutes away, at most 3650 days).
+        now = _now()
+        first, last = earliest_day(now), latest_day(now)
         last_day = st.date_input(
             "Until (end of that day, UTC)",
-            value=date.today() + timedelta(days=DEFAULT_DAYS),
-            min_value=date.today(),
+            value=min(first + timedelta(days=DEFAULT_DAYS), last),
+            min_value=first,
+            max_value=last,
             key=f"approve-until-{rid}",
         )
         grant = {
@@ -94,9 +108,16 @@ def _decide(req: dict, action: str, body: dict) -> None:
     except api_client.ApiError as err:
         if err.not_built_yet or err.status_code == 0:
             show_api_error(err)
+        elif err.status_code in (404, 409):
+            # Decided or gone meanwhile (another owner, an expiry): say so, then show the inbox
+            # as it is now, so no live buttons are left for it and the menu count is fresh.
+            st.session_state["inbox_refused"] = err.detail
+            _forget_count()
+            st.rerun()
         else:
-            st.error(err.detail)  # the API's own words: already decided, not yours to decide...
+            st.error(err.detail)  # the API's own words, e.g. not yours to decide
         return
+    _forget_count()
     who = req["requester_id"]
     st.session_state["inbox_flash"] = (
         f"Approved. {who} can read it from their next question."
@@ -104,6 +125,16 @@ def _decide(req: dict, action: str, body: dict) -> None:
         else f"Denied. {who} can't ask for this again for 7 days."
     )
     st.rerun()
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _forget_count() -> None:
+    from core import navigation  # imported here: navigation imports this page
+
+    navigation.forget_pending_count()
 
 
 def _day(value: str) -> str:

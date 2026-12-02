@@ -14,7 +14,9 @@ from streamlit.testing.v1 import AppTest
 from components.request_access import MAX_JUSTIFICATION, justification_problem
 from core import api_client, navigation
 from core.api_client import ApiError
+from views import access_inbox
 from views.my_requests import request_row
+from views.policies import latest_day
 
 QUESTION = "What do the finance docs say about the Q4 vendor payments?"
 MEMBER = {
@@ -162,6 +164,7 @@ def test_the_whole_loop(monkeypatch):
     assert navigation.page_title(_inbox_spec()) == "Access requests inbox (1)"
     inbox = page(monkeypatch, api, "access_inbox", FIN_OWNER)
     assert "1 waiting for a decision" in [c.value for c in inbox.caption]
+    offered = inbox.date_input(key="approve-until-r1").value  # the default the page chose
     inbox.button(key="approve-r1").click().run()
     assert not inbox.exception
     assert [s.value for s in inbox.success] == [
@@ -182,7 +185,7 @@ def test_the_whole_loop(monkeypatch):
         ("/access-requests", {"department": "finance", "source_type": "docs",
                               "justification": QUESTION}),
         ("/access-requests/r1/approve", {"max_sensitivity": "internal",
-                                         "expires_at": end_of_day(date.today() + timedelta(30)),
+                                         "expires_at": end_of_day(offered),
                                          "note": None}),
     ]  # fmt: skip
 
@@ -207,7 +210,7 @@ def test_the_approve_form_says_what_becomes_readable(monkeypatch):
 def test_approve_with_a_chosen_label_day_and_note(monkeypatch):
     api = FakeApi([a_request()])
     inbox = page(monkeypatch, api, "access_inbox", FIN_OWNER)
-    day = date.today() + timedelta(days=3)
+    day = datetime.now(UTC).date() + timedelta(days=3)
     inbox.selectbox(key="approve-level-r1").select("restricted")
     inbox.date_input(key="approve-until-r1").set_value(day)
     inbox.text_input(key="approve-note-r1").input("  For the Q4 close only. ")
@@ -404,3 +407,125 @@ def test_other_pages_never_ask_for_the_count(monkeypatch):
     for spec in navigation.PAGES:
         if spec.key != "access_inbox":
             assert navigation.page_title(spec) == spec.title
+
+
+# Review of #38
+
+
+def test_the_approve_date_picker_offers_only_days_the_api_accepts(monkeypatch):
+    # The chosen day ends at 23:59:59 UTC, so the bounds are UTC days, not the server's local
+    # ones: at 23:56 UTC, today's end is under the API's 5 minutes away.
+    now = datetime(2026, 12, 1, 23, 56, tzinfo=UTC)
+    monkeypatch.setattr(access_inbox, "_now", lambda: now)
+    inbox = page(monkeypatch, FakeApi([a_request()]), "access_inbox", FIN_OWNER)
+    picker = inbox.date_input(key="approve-until-r1")
+    assert picker.min == date(2026, 12, 2)
+    assert picker.value == date(2026, 12, 2) + timedelta(days=30)
+    assert picker.max == latest_day(now)
+
+
+def _form_for_state() -> None:
+    import streamlit as st
+
+    from components.request_access import request_form
+
+    request_form("finance", "docs", st.session_state["question"])
+
+
+def test_a_new_question_starts_its_own_justification(monkeypatch):
+    # Two denied questions about the same department and source type: the second request must
+    # not open with the first one's text (#38 review).
+    monkeypatch.setattr(api_client, "_request", FakeApi())
+    at = AppTest.from_function(_form_for_state)
+    at.session_state["question"] = "First question?"
+    at.run()
+    assert [t.value for t in at.text_area] == ["First question?"]
+    at.session_state["question"] = "Second question?"
+    at.run()
+    assert [t.value for t in at.text_area] == ["Second question?"]
+
+
+class OddInbox(FakeApi):
+    def __init__(self, reply):
+        super().__init__()
+        self.reply = reply
+
+    def __call__(self, method, path, **kwargs):
+        if path == "/access-requests/inbox":
+            if isinstance(self.reply, Exception):
+                raise self.reply
+            return self.reply
+        return super().__call__(method, path, **kwargs)
+
+
+@pytest.mark.parametrize("reply", [ValueError("not JSON"), {"detail": "odd"}, None, ["x"]])
+def test_an_inbox_reply_that_isnt_a_list_of_requests_is_an_error_not_a_traceback(
+    monkeypatch, reply
+):
+    inbox = page(monkeypatch, OddInbox(reply), "access_inbox", FIN_OWNER)
+    assert not inbox.exception
+    assert inbox.error or inbox.caption[-1].value == "Nothing waiting for a decision."
+
+
+class DecidedElsewhere(FakeApi):
+    """Another owner decided the request first: the API says so with a 409."""
+
+    def __call__(self, method, path, **kwargs):
+        if method == "POST" and path == "/access-requests/r1/approve":
+            self.requests[0]["status"] = "approved"
+            raise ApiError(409, "This request is already approved.", code="request_decided")
+        return super().__call__(method, path, **kwargs)
+
+
+def test_a_request_decided_elsewhere_leaves_the_inbox_after_the_refusal(monkeypatch):
+    inbox = page(monkeypatch, DecidedElsewhere([a_request()]), "access_inbox", FIN_OWNER)
+    inbox.button(key="approve-r1").click().run()
+    assert [e.value for e in inbox.error] == ["This request is already approved."]
+    assert not [b for b in inbox.button if b.key == "approve-r1"]  # no live buttons left
+    assert inbox.caption[-1].value == "Nothing waiting for a decision."
+
+
+def test_a_sent_request_cant_be_sent_twice(monkeypatch):
+    api = FakeApi()
+    sent = form(monkeypatch, api)
+    sent.button(key="send-finance-docs").click().run()
+    assert sent.success[0].value.startswith("Request sent.")
+    sent.run()  # the next interaction: the dialog still shows it sent, and can't send again
+    assert sent.button(key="send-finance-docs").disabled
+    assert sent.text_area[0].disabled
+    assert sent.success[0].value.startswith("Request sent.")
+    assert len(api.posts) == 1  # and AppTest, like a browser, can't click a disabled button
+
+
+def _title_twice() -> None:
+    import streamlit as st
+
+    from core import navigation as nav
+
+    spec = next(p for p in nav.PAGES if p.key == "access_inbox")
+    st.session_state["titles"] = [nav.page_title(spec), nav.page_title(spec)]
+    if st.session_state.get("decided"):
+        nav.forget_pending_count()
+        st.session_state["titles"].append(nav.page_title(spec))
+
+
+def test_the_menu_count_is_read_once_until_a_decision(monkeypatch):
+    # Every rerun of every page builds the menu; the count is kept for a short while instead
+    # of asking the API each time, and forgotten after a decision (#38 review).
+    api = FakeApi([a_request()])
+    gets = []
+    real = api.__call__
+
+    def counting(method, path, **kwargs):
+        if path == "/access-requests/inbox":
+            gets.append(path)
+        return real(method, path, **kwargs)
+
+    monkeypatch.setattr(api_client, "_request", counting)
+    at = AppTest.from_function(_title_twice).run()
+    at.run()  # a rerun
+    assert at.session_state["titles"] == ["Access requests inbox (1)"] * 2
+    assert len(gets) == 1
+    at.session_state["decided"] = True
+    at.run()
+    assert len(gets) == 2
