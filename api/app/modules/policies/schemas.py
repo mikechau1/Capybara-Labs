@@ -33,6 +33,8 @@ DepartmentId = Annotated[
 ]
 ANY = "any"  # what an API caller sends to mean "any department" or "any source type"
 EXPIRY_MARGIN = timedelta(minutes=5)
+# A few days under the grants table's 10-year CHECK, so the API refuses first (422, not 500).
+MAX_GRANT_LIFETIME = timedelta(days=3650)
 
 
 class GrantRules(BaseModel):
@@ -90,6 +92,8 @@ class GrantCreate(GrantRules):
         # expires_at > created_at with its own clock) then refuses with a 500.
         if self.expires_at is not None and self.expires_at < datetime.now(UTC) + EXPIRY_MARGIN:
             raise ValueError("expires_at must be at least 5 minutes in the future")
+        if self.expires_at is not None and self.expires_at > datetime.now(UTC) + MAX_GRANT_LIFETIME:
+            raise ValueError("expires_at must be at most 10 years away")
         return self
 
 

@@ -354,12 +354,22 @@ def test_malformed_plans_become_bad_output_without_their_text(raw):
     assert "slack" not in str(error.value) and "not json" not in str(error.value)
 
 
+def test_names_in_a_plan_are_read_without_case_or_spaces():
+    plan = parse_plan(
+        {"sub_queries": [{"query": "q", "department": " FINANCE ", "source_type": "Docs"}]}
+    )
+    assert (plan.sub_queries[0].department, plan.sub_queries[0].source_type) == (
+        "finance",
+        SourceType.DOCS,
+    )
+
+
 @pytest.mark.parametrize(
     "raw",
     [
         {"sub_queries": []},
         {"sub_queries": [{"query": "  "}]},
-        {"sub_queries": [{"query": "q", "department": "Finance"}]},
+        {"sub_queries": [{"query": "q", "department": "fin_ance"}]},
         {"sub_queries": [{"query": "q", "department": "finance team"}]},
     ],
 )
@@ -680,6 +690,11 @@ def provider_imports(source: str, settings_file: bool = False) -> list[str]:
         "import runpy\nrunpy.run_module('openai')",
         "__import__('google', fromlist=['genai'])",
         "code = 'import ' + name\nexec(code)",
+        "import builtins\nbuiltins.exec(code)",
+        "import builtins as b\nb.exec(code)",
+        "import builtins as b\nb.exec('import openai')",
+        "import builtins\nbuiltins.compile(code, 'x', 'exec')",
+        "compile(code, 'x', 'exec')",
         "URL = 'https://openrouter.ai/api/v1'",
         "URL = 'http://localhost:11434/api/chat'",
         "URL = b'https://api.openai.com/v1'",
@@ -711,6 +726,7 @@ def test_the_boundary_check_catches(source):
         "import logging\nlogging.getLogger('transformers')",
         "import importlib\nimportlib.import_module('app.modules.chat')",
         "import importlib\nimportlib.import_module(f'app.modules.{name}.models')",
+        "import re\nPATTERN = re.compile(r'(?:' + OTHER.pattern + ')')",
         "import re\nPATTERN = re.compile(rf'(?:{OTHER})')",
         "query = stmt.compile(engine)",
         "spec = finder.find_spec(name)",

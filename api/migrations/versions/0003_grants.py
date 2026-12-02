@@ -89,6 +89,10 @@ def upgrade() -> None:
             name=op.f("ck_grants_expires_after_created"),
         ),
         sa.CheckConstraint(
+            "expires_at IS NULL OR expires_at < created_at + interval '10 years'",
+            name=op.f("ck_grants_bounded_expiry"),
+        ),
+        sa.CheckConstraint(
             "grantee_user_id IS NULL OR grantee_department IS NULL",
             name=op.f("ck_grants_user_grant_has_no_department"),
         ),
@@ -184,6 +188,7 @@ def upgrade() -> None:
         BEGIN
             -- The database's clock, so a grant can't be backdated or start in the future.
             NEW.created_at := now();
+            NEW.revoked_at := NULL;  -- a grant starts active; only a revoke sets this
             RETURN NEW;
         END $$
         """
