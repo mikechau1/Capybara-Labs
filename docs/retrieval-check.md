@@ -5,10 +5,79 @@ How well answers find the right sources, measured with the 25 golden questions i
 run it and what each measure means. Run it before each milestone demo and add the numbers here,
 newest first, so a change in chunking, the planner or the model shows up as a change in these.
 
-## Baseline
+## Baseline: 2026-12-02
 
-Not run yet. It needs the real model (`LLM_PROVIDER=claude_code`, about 50 calls), the real
-embedder, and a freshly seeded and ingested demo company.
+**Setup:**
+- **Code:** `skeleton` at `999e00c`, with #48 (a model per step) and #49 (this scoring) merged in locally.
+- **Model:** Claude Code 2.1.334 on a developer's own login. Haiku plans at effort `low`, Sonnet answers at effort `medium` (`LLM_PLAN_MODEL`, `LLM_PLAN_EFFORT`, `LLM_ANSWER_MODEL`, `LLM_ANSWER_EFFORT`). `LLM_TIMEOUT_SECONDS=8`.
+- **Data:** the real embedder (all-MiniLM-L6-v2), and a freshly seeded and ingested company: 6 sources, 39 documents, no grants.
+- **Cost:** 25 questions in 133.5 s, 50 model calls.
+
+| Step | Median | Slowest | Output tokens, all calls |
+|---|---|---|---|
+| Plan | 2.0 s | 2.8 s | 6,444 |
+| Answer | 2.5 s | 6.0 s | 6,178 |
+
+| Measure | Result |
+|---|---|
+| Retrieval hit rate (questions where an expected document was retrieved) | 14/18 (78%) |
+| Retrieval recall (expected documents retrieved) | 17/26 (65%) |
+| Expected documents cited (in answered questions) | 17/26 (65%) |
+| Citation validity (answers whose citations all check out) | 25/25 (100%) |
+| Denials named (expected denials the reply showed) | 1/5 (20%) |
+| Facts in the answers | 19/23 (83%); 22/23 with #50, see below |
+| Leaks (words from unreadable pools in an answer) | 0 |
+| Ticket counts with a fitting metric | 2/2 (100%) |
+| Requests that failed | 0 of 25 |
+
+**Misses:**
+
+| Question | Asker | Missed | Reason |
+|---|---|---|---|
+| rate-limit | eng.member | #eng-general on 2026-11-18 | bad plan |
+| deploy-freeze | fin.member | #eng-general on 2026-11-16 | bad plan |
+| bank-rejects-files | eng.member | ERP payment export migration | bad plan |
+| bank-rejects-files | eng.member | #eng-payments: ENG-412: export pain.001 v03 | bad plan |
+| held-amount | fin.member | Q4 vendor payments hold | bad plan |
+| held-amount | fin.member | #fin-ap-team: Q4 vendor payments hold: daily status | bad plan |
+| salary-budget | fin.manager | #fin-leadership on 2026-11-21 | bad chunking |
+| blocking-payments-engineering | eng.member | ERP payment export migration | bad chunking |
+| blocking-payments-finance | fin.member | Q4 vendor payments hold | bad chunking |
+
+Denials not shown: finance/docs for salary-budget-other-owner and blocking-payments-engineering;
+engineering/docs for export-job-time-finance and blocking-payments-finance.
+
+### What the misses say
+
+1. **Managers were refused their own restricted documents (fixed in #50).**
+   - Engineering's manager asking who has production access, and Finance's manager asking for
+     the salary budget, got the right document. The model still held the answer back: the
+     document says "Restricted: managers and owners only", and it couldn't tell the asker is one.
+   - That made 3 of the 4 missing facts.
+   - #50 tells the answer step that every source it gets was already checked against the
+     asker's access. Re-running those two questions with it: 2/2 and 1/1 facts.
+2. **The "no access" notice shows only when the question names the department.**
+   - Haiku planned "What is the 2027 salary increase budget?", "When does the payments export
+     job run?" and "What's blocking the Q4 vendor payments?" over the whole scope, without
+     naming a department (plan rule 1: null when the question "does not point at one").
+   - So nothing was denied, and "You don't have access to Finance docs" and its Request
+     access button didn't show. The one denial shown was for a planner that did name Finance.
+   - Nothing leaked: pools outside the scope are never searched.
+   - The demo's worked example depends on this notice, so it's the first thing to improve:
+     measure Sonnet as the planner (25 calls), or ask the planner to name the department a
+     topic belongs to (card M3-03).
+3. **Bad plan (6): one query, one kind of source.**
+   - rate-limit and deploy-freeze searched docs only; the same fact in #eng-general wasn't
+     searched, and the answer still had it.
+   - bank-rejects-files searched Finance's Discord and tickets instead of Engineering's, and
+     missed the fact.
+   - held-amount searched Finance's tickets only; the facts were in a ticket too.
+4. **Bad chunking (3).** Broad searches whose expected document didn't make the top 8 chunks:
+   both sides of the worked example, and #fin-leadership for the salary budget.
+5. **Not counted:** four questions about another department's public data (deploy-freeze,
+   meal-limit, vendor-pay-day, bank-rejects-files) also showed a denial for that department's
+   internal pools. That is the design: a member reads only public data elsewhere. The report
+   doesn't count denials the question didn't expect.
 
 ## Before the baseline: a check of the runner itself
 
