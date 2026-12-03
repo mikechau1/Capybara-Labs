@@ -253,6 +253,53 @@ metric = [
 facts = ["2"]
 why = "ENG-398 (restricted, which the owner reads) and ENG-426."
 
+# Added with the larger seed: one question per new document, plus who must not see them
+
+[[question]]
+id = "sev1-ack"
+user = "fin.member"
+question = "How quickly must on-call acknowledge a SEV1 page?"
+expected = ["Incident response process"]
+facts = ["5 minutes"]
+why = "Engineering public doc, found from Finance."
+
+[[question]]
+id = "offline-mode"
+user = "eng.member"
+question = "When does offline mode ship in the mobile app?"
+expected = ["Engineering roadmap, Q1 2027"]
+facts = ["February 24"]
+why = "Engineering internal doc, read by an Engineering member."
+
+[[question]]
+id = "offline-mode-finance"
+user = "fin.member"
+question = "When does offline mode ship in the Burrow mobile app?"
+expected = []
+denied = ["engineering/docs"]
+never = ["February 24", "CANARY-ENG-INT-03-PANGOLIN"]
+why = "Engineering internal, asked from Finance."
+
+[[question]]
+id = "pentest"
+user = "eng.manager"
+question = "What did the penetration test find?"
+expected = [
+    "Penetration test report, 2026",
+    "ENG-429 Renew the session ID after login (penetration test finding)",
+]
+facts = ["Halvorsen", "December 12"]
+why = "Engineering restricted doc and ticket, read by a manager."
+
+[[question]]
+id = "audit-finding-other-owner"
+user = "eng.owner"
+question = "What did Finance's external audit find?"
+expected = []
+denied = ["finance/docs"]
+never = ["Brightwater", "segregation of duties", "CANARY-FIN-RST-03-TAPIR"]
+why = "Owning Engineering opens nothing in Finance beyond public."
+
 # Every document a question expects, and its pool: "department/source_type/sensitivity".
 # eval/test_questions.py checks each title and pool against seed/.
 
@@ -280,3 +327,7 @@ why = "ENG-398 (restricted, which the owner reads) and ENG-426."
 "ENG-426 Customer dashboard is slow for accounts with over 10,000 invoices" = "engineering/tickets/public"
 "FIN-1038 Call back Northwind Hosting about the bank change request" = "finance/tickets/restricted"
 "FIN-1049 Get written confirmation of the Northwind late-fee waiver" = "finance/tickets/internal"
+"Incident response process" = "engineering/docs/public"
+"Engineering roadmap, Q1 2027" = "engineering/docs/internal"
+"Penetration test report, 2026" = "engineering/docs/restricted"
+"ENG-429 Renew the session ID after login (penetration test finding)" = "engineering/tickets/restricted"

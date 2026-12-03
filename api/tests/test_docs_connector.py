@@ -348,10 +348,10 @@ def test_seed_docs_ingest_with_the_expected_labels(db: Session):
 
     for src in sources:
         report = _ingest(db, src, pipeline.connector_for(src))  # the real registration
-        assert (report.added, report.skipped) == (6, 0)
+        assert (report.added, report.skipped) == (9, 0)
 
     docs = db.scalars(select(Document)).all()
-    assert len(docs) == 12
+    assert len(docs) == 18
     for doc in docs:
         department, sensitivity = Path(doc.link).parts[2:4]  # seed/docs/<dept>/<label>/file
         assert (doc.department_id, doc.sensitivity.value) == (department, sensitivity)
@@ -374,7 +374,7 @@ def test_editing_a_file_re_ingests_only_that_file(db: Session, tmp_path):
     shutil.copytree(REPO_ROOT / "seed/docs/finance", tmp_path / "docs/finance")
     src = make.source(db, "finance", SourceType.DOCS, name="finance-docs-copy")
     first = _ingest(db, src, DocsConnector("docs/finance", root=tmp_path))
-    assert first.added == 6
+    assert first.added == 9
 
     edited = tmp_path / "docs/finance/internal/q4-vendor-payments-hold.md"
     edited.write_text(edited.read_text() + "\nUpdate: the bank confirmed v03 support.\n")

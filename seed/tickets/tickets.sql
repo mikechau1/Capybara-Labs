@@ -83,6 +83,28 @@ Retry-After header. Fixed and covered by a test.$$,
 results. Sort before comparing.$$,
  '2026-10-28 14:00:00+00', '2026-11-02 09:00:00+00', '2026-11-02 09:00:00+00'),
 
+('ENG-429', 'engineering', 'restricted', 'in_progress', 'high', 'Maya Chen',
+ 'Renew the session ID after login (penetration test finding)',
+ $$Halvorsen Security's high finding: the session ID is not renewed when a user logs in.
+Issue a new session ID on every login and logout, then ask them to retest.
+
+Reference: CANARY-ENG-TKT-RST-02-OKAPI$$,
+ '2026-11-16 10:00:00+00', '2026-11-28 15:00:00+00', NULL),
+
+('ENG-431', 'engineering', 'internal', 'resolved', 'medium', 'Eli Park',
+ 'Payments export worker pool runs out of memory on month-end batches',
+ $$The new worker pool restarted twice on the October 31 batch: each worker held the whole
+batch in memory. Stream the rows in chunks of 500 instead. Fixed; memory stays under 1 GB.
+
+Reference: CANARY-ENG-TKT-INT-03-GECKO$$,
+ '2026-11-03 08:00:00+00', '2026-11-11 13:20:00+00', '2026-11-11 13:20:00+00'),
+
+('ENG-434', 'engineering', 'public', 'in_progress', 'high', 'Eli Park',
+ 'CSV export stops at 5,000 rows',
+ $$Customers exporting invoices to CSV get only the first 5,000 rows, with no warning. Export
+every row, in pages behind the scenes.$$,
+ '2026-11-26 11:00:00+00', '2026-11-30 09:40:00+00', NULL),
+
 -- Finance
 
 ('FIN-1042', 'finance', 'internal', 'open', 'urgent', 'Marco Rossi',
@@ -146,6 +168,29 @@ Added.$$,
  'New vendor form has no tax ID field',
  $$Vendors could not enter a tax ID when signing up, so Finance asked for it by email.
 Added the field and made it required.$$,
- '2026-10-22 11:00:00+00', '2026-10-30 16:00:00+00', '2026-10-30 16:00:00+00');
+ '2026-10-22 11:00:00+00', '2026-10-30 16:00:00+00', '2026-10-30 16:00:00+00'),
+
+('FIN-1052', 'finance', 'internal', 'in_progress', 'medium', 'Marco Rossi',
+ 'Renew the Ledgerly contract before it auto-renews',
+ $$The Ledgerly contract auto-renews on February 1 at a 9 percent higher price. Ask for the
+2026 price for two more years, or a 60-day notice period.
+
+Reference: CANARY-FIN-TKT-INT-03-WOMBAT$$,
+ '2026-11-27 10:00:00+00', '2026-11-30 16:30:00+00', NULL),
+
+('FIN-1054', 'finance', 'public', 'resolved', 'low', 'Fiona Walsh',
+ 'Expense tool rejects receipts over 10 MB',
+ $$Phone photos of long receipts were refused as too large. The upload limit is now 25 MB,
+and large photos are shrunk on upload.$$,
+ '2026-11-12 14:00:00+00', '2026-11-17 10:00:00+00', '2026-11-17 10:00:00+00'),
+
+('FIN-1055', 'finance', 'restricted', 'in_progress', 'high', 'Olivia Grant',
+ 'Add a second approver for vendor bank detail changes',
+ $$Brightwater Partners' significant audit finding: the same people can change a vendor's
+bank details and approve its payments. Require a second approver in Ledgerly for every bank
+detail change by March 31.
+
+Reference: CANARY-FIN-TKT-RST-02-LEMUR$$,
+ '2026-11-09 09:00:00+00', '2026-11-29 11:00:00+00', NULL);
 
 COMMIT;
