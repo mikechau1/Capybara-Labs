@@ -2,7 +2,7 @@
 
 import streamlit as st
 
-from core import config
+from core import api_client, config
 from core.api_client import ApiError
 
 
@@ -37,6 +37,16 @@ def item_caption(item: dict) -> str:
     if label := SENSITIVITY_LABELS.get(item.get("sensitivity") or ""):
         words.append(label)
     return " · ".join(words)
+
+
+def people_names() -> dict[str, str]:
+    """Each user ID's display name, from GET /directory (the Policies page's people list).
+    Empty if it can't be read: pages then show IDs, as before."""
+    try:
+        directory = api_client.get("/directory")
+        return {p["user_id"]: p["display_name"] for p in directory["people"]}
+    except (api_client.ApiError, ValueError, KeyError, TypeError):
+        return {}
 
 
 def dev_label(card: str) -> None:

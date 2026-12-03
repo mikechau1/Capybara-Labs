@@ -452,3 +452,25 @@ def test_without_the_directory_the_fields_are_typed(monkeypatch):
     at = run(monkeypatch, FakeApi([]))  # /directory answers 501
     assert at.text_input(key="grant_department").value == "any"
     assert not [s for s in at.selectbox if s.key in ("grant_department_pick", "grant_user_pick")]
+
+
+# Names, not user IDs, wherever a person is shown
+
+
+def test_a_grant_to_one_person_names_them():
+    one = grant("g", grantee_user_id="u-eli", grantee_department=None, grantee_min_role=None)
+    sentence = describe_grant(one, "finance", {"u-eli": "Eli Park"})
+    assert sentence.startswith("Eli Park can read ")
+    assert "u-eli" not in sentence
+    # Someone missing from the directory is still shown, by ID.
+    assert describe_grant(one, "finance", {}).startswith("The user u-eli can read ")
+
+
+def test_the_grants_table_shows_names(monkeypatch):
+    mine = grant("g", grantee_user_id="u-eli", grantee_department=None, grantee_min_role=None,
+                 created_by="u-maya")  # fmt: skip
+    at = run(monkeypatch, DirectoryApi([mine]))
+    assert not at.exception
+    [row] = at.dataframe[0].value.to_dict("records")
+    assert row["Who can read what"].startswith("Eli Park can read ")
+    assert row["Created by"] == "Maya Chen"

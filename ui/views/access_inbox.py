@@ -15,7 +15,7 @@ from datetime import UTC, datetime, time, timedelta
 
 import streamlit as st
 
-from components.common import dev_label, show_api_error
+from components.common import dev_label, people_names, show_api_error
 from core import api_client
 from views.policies import LEVELS, TOO_SOON, describe_grant, earliest_day, latest_day
 
@@ -48,19 +48,9 @@ def render() -> None:
         st.caption("Nothing waiting for a decision.")
         return
     st.caption(f"{len(pending)} waiting for a decision")
-    names = _names()
+    names = people_names()
     for req in pending:
         _render_request(req, names.get(req["requester_id"], req["requester_id"]))
-
-
-def _names() -> dict[str, str]:
-    """Each user ID's display name, from the people list the Policies page uses
-    (GET /directory). Empty if it can't be read: the page then shows IDs, as before."""
-    try:
-        directory = api_client.get("/directory")
-        return {p["user_id"]: p["display_name"] for p in directory["people"]}
-    except (api_client.ApiError, ValueError, KeyError, TypeError):
-        return {}
 
 
 def _render_request(req: dict, who: str) -> None:
@@ -103,7 +93,8 @@ def _render_request(req: dict, who: str) -> None:
             "max_sensitivity": level,
             "expires_at": datetime.combine(last_day, time(23, 59, 59), tzinfo=UTC).isoformat(),
         }
-        st.info(describe_grant(grant, req["department"]), icon=":material/visibility:")
+        named = {req["requester_id"]: who} if who != req["requester_id"] else {}
+        st.info(describe_grant(grant, req["department"], named), icon=":material/visibility:")
         note = st.text_input(
             "Note to the requester (optional)", max_chars=MAX_NOTE, key=f"approve-note-{rid}"
         )

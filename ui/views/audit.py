@@ -15,7 +15,7 @@ from datetime import UTC, date, datetime, time, timedelta
 
 import streamlit as st
 
-from components.common import dev_label, show_api_error
+from components.common import dev_label, people_names, show_api_error
 from core import api_client
 from core.auth import current_user
 
@@ -42,7 +42,8 @@ def render() -> None:
     me = current_user()
 
     # ---- REGION: filters ----
-    params = _filters(me)
+    names = people_names()  # once per page: the filter and the table
+    params = _filters(me, names)
     if params is None:
         return
 
@@ -70,7 +71,7 @@ def render() -> None:
             st.caption(
                 f"Older events match these filters too: Older events shows the next {LIMIT}."
             )
-        st.dataframe([event_row(e) for e in events], hide_index=True)
+        st.dataframe([event_row(e, names) for e in events], hide_index=True)
 
     newest, earlier = st.columns(2)
     if page is not None and newest.button("Newest events", key="audit_newest"):
@@ -81,11 +82,22 @@ def render() -> None:
         st.rerun()
 
 
-def _filters(me: dict) -> dict | None:
+def _filters(me: dict, names: dict[str, str]) -> dict | None:
     """The query parameters, or None (after saying why) when the filters can't be sent."""
     params: dict = {"limit": LIMIT}
     user_col, type_col = st.columns(2)
-    if user_id := user_col.text_input("User ID", key="audit_user").strip():
+    if names:
+        user_id = user_col.selectbox(
+            "User",
+            sorted(names, key=names.get),
+            index=None,
+            placeholder="Anyone",
+            format_func=names.get,
+            key="audit_user_pick",
+        )
+    else:  # no directory: type the ID, as before
+        user_id = user_col.text_input("User ID", key="audit_user").strip()
+    if user_id:
         params["user_id"] = user_id
     event_type = type_col.selectbox(
         "Event type", EVENT_TYPES, index=None, format_func=EVENT_WORDS.get, key="audit_type"
@@ -115,8 +127,9 @@ def _filters(me: dict) -> dict | None:
     return params
 
 
-def event_row(event: dict) -> dict:
-    """One table row. Documents by title; ids only for grants and the details."""
+def event_row(event: dict, names: dict[str, str] | None = None) -> dict:
+    """One table row. People by name (`names`: user ID to display name), else by ID;
+    documents by title; ids only for grants and the details."""
     titles = event.get("document_titles") or {}
     who = f"{event['user_department'].title()} {event['user_role']}"
     if event.get("user_is_admin"):
@@ -124,7 +137,7 @@ def event_row(event: dict) -> dict:
     return {
         "When (UTC)": _when(event["at"]),
         "Event": EVENT_WORDS.get(event["type"], event["type"]),
-        "User": f"{event['user_id']} ({who})",
+        "User": f"{(names or {}).get(event['user_id'], event['user_id'])} ({who})",
         "Question": event.get("question") or "",
         "Searched": _searched(event),
         "Used": _pools(event.get("pools_used", [])),

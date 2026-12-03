@@ -320,3 +320,32 @@ def test_a_broad_search_says_how_wide_it_was():
     )
     assert some["Searched"].endswith("; a broad search over 1 pool")
     assert event_row({**CHAT, "detail": {}})["Searched"] == event_row(CHAT)["Searched"]
+
+
+# Names, not user IDs
+
+PEOPLE = {"u-eng-member": "Eli Park", "u-fin-owner": "Olivia Grant"}
+
+
+def test_a_row_names_the_user():
+    assert event_row(CHAT, PEOPLE)["User"] == "Eli Park (Engineering member)"
+    assert event_row(CHAT)["User"] == "u-eng-member (Engineering member)"  # no directory
+
+
+class NamedApi(FakeApi):
+    def __call__(self, method, path, **kwargs):
+        if path == "/directory":
+            people = [{"user_id": k, "display_name": v, "department": "x", "role": "member"}
+                      for k, v in PEOPLE.items()]  # fmt: skip
+            return {"people": people, "departments": []}
+        return super().__call__(method, path, **kwargs)
+
+
+def test_the_user_filter_is_a_list_of_names(monkeypatch):
+    api = NamedApi()
+    monkeypatch.setattr(api_client, "_request", api)
+    at = AppTest.from_function(_page, kwargs={"me": FIN_OWNER}).run()
+    pick = at.selectbox(key="audit_user_pick")
+    assert sorted(pick.options) == ["Eli Park", "Olivia Grant"]
+    pick.set_value("u-eng-member").run()
+    assert api.params[-1]["user_id"] == "u-eng-member"

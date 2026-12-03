@@ -22,7 +22,7 @@ from datetime import UTC, date, datetime, time, timedelta
 
 import streamlit as st
 
-from components.common import dev_label, show_api_error
+from components.common import dev_label, people_names, show_api_error
 from core import api_client
 from core.auth import current_user
 
@@ -50,11 +50,12 @@ FIELD_LABELS = {
 }
 
 
-def describe_grant(grant: dict, owning_department: str) -> str:
-    """One sentence saying who can read what, as the table and the create form show it."""
+def describe_grant(grant: dict, owning_department: str, names: dict | None = None) -> str:
+    """One sentence saying who can read what, as the table and the create form show it. A
+    person is named from `names` (user ID to display name), else shown by ID."""
     owner = owning_department.title()
-    if grant.get("grantee_user_id"):
-        who = f"The user {grant['grantee_user_id']}"
+    if user_id := grant.get("grantee_user_id"):
+        who = (names or {}).get(user_id) or f"The user {user_id}"
     else:
         department = grant.get("grantee_department")
         place = "any department" if department in (None, "any") else department.title()
@@ -115,13 +116,14 @@ def render() -> None:
     if not grants:
         st.caption("No grants yet. Your department's non-public data is readable only inside it.")
     else:
+        names = people_names()
         st.dataframe(
             [
                 {
                     "Status": grant_status(g),
-                    "Who can read what": describe_grant(g, g["owning_department"]),
+                    "Who can read what": describe_grant(g, g["owning_department"], names),
                     "Created": _day(g["created_at"]),
-                    "Created by": g["created_by"],
+                    "Created by": names.get(g["created_by"], g["created_by"]),
                 }
                 for g in grants
             ],
@@ -139,8 +141,9 @@ def render() -> None:
     if active:
         st.subheader("Revoke a grant")
         st.caption("Revoking takes effect on the next question anyone asks.")
+        names = people_names()
         for grant in active:
-            _revoke_row(grant)
+            _revoke_row(grant, names)
 
 
 def _directory() -> dict | None:
@@ -234,7 +237,8 @@ def _create_form(department: str) -> None:
                 problem = problem or TOO_SOON
         # Until the form describes a grant the API would accept, say what's missing instead of
         # a sentence about some other grant (an empty user ID would read as everyone's).
-        st.info(problem or describe_grant(body, department), icon=":material/visibility:")
+        person = {p["user_id"]: p["display_name"] for p in (directory or {}).get("people", [])}
+        st.info(problem or describe_grant(body, department, person), icon=":material/visibility:")
         if st.button("Create grant", type="primary", key="grant_create"):
             if problem:
                 st.error(problem)
@@ -250,11 +254,11 @@ def _create_form(department: str) -> None:
                 st.rerun()
 
 
-def _revoke_row(grant: dict) -> None:
+def _revoke_row(grant: dict, names: dict[str, str]) -> None:
     grant_id = grant["id"]
     pending = st.session_state.get("revoke_pending") == grant_id
     text, action = st.columns([4, 1])
-    text.write(describe_grant(grant, grant["owning_department"]))
+    text.write(describe_grant(grant, grant["owning_department"], names))
     if not pending:
         if action.button("Revoke", key=f"revoke_{grant_id}"):
             st.session_state["revoke_pending"] = grant_id
