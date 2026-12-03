@@ -13,6 +13,10 @@ with `st.text`, as typed: no markdown.
 
 When an answer fails (the API's 503 when the model is unreachable, card M3-05), the error is
 shown with the question, to ask again; st.chat_input always clears its box.
+
+Asking feels immediate: the box and the quick-question buttons hand the question over in a
+callback (`ask`), so the run that follows shows it in the chat at once, with a spinner under it,
+before the API is called.
 """
 
 import streamlit as st
@@ -24,6 +28,18 @@ from components.denial_notice import render_denial_notice
 from components.quick_questions import render_quick_questions, render_save_button
 from components.sources_panel import render_source, render_sources_panel
 from core import api_client
+
+PENDING = "pending_question"
+BOX = "question_box"
+THINKING = "Checking what you can read and searching it…"
+
+
+def ask(question: str | None = None) -> None:
+    """Callback: ask `question` (a quick question) or the one typed in the box, in the run
+    that follows."""
+    question = question if question is not None else st.session_state.get(BOX)
+    if question:
+        st.session_state[PENDING] = question
 
 
 def render() -> None:
@@ -52,20 +68,26 @@ def render() -> None:
                             render_source(source, key=f"turn{i}")
                 render_denial_notice(reply["denied"], turn["question"], f"turn{i}")
 
-        quick = render_quick_questions()
-        question = st.chat_input("Ask about any department") or quick
-        if question:
-            body = {"question": question, "conversation_id": conversation_id}
-            try:
-                response = api_client.post("/chat", json=body)
-            except api_client.ApiError as err:
-                show_api_error(err)
-                st.text(f"Not answered: {question}")
-            else:
-                # A new conversation id clears the old answers (access changed, card M3-06).
-                turns = answered_in(conversation_id, response)
-                turns.append({"question": question, "response": response})
-                st.rerun()
+        # Popped first: a failed or interrupted question isn't asked again by the next run.
+        if question := st.session_state.pop(PENDING, None):
+            with st.chat_message("user"):
+                st.text(question)
+            with st.chat_message("assistant"):
+                body = {"question": question, "conversation_id": conversation_id}
+                try:
+                    with st.spinner(THINKING, show_time=True):
+                        response = api_client.post("/chat", json=body)
+                except api_client.ApiError as err:
+                    show_api_error(err)
+                    st.text(f"Not answered: {question}")
+                else:
+                    # A new conversation id clears the old answers (access changed, card M3-06).
+                    turns = answered_in(conversation_id, response)
+                    turns.append({"question": question, "response": response})
+                    st.rerun()
+
+        render_quick_questions(on_click=ask)
+        st.chat_input("Ask about any department", key=BOX, on_submit=ask)
 
     # ---- REGION: sources panel ----
     with sources_col:

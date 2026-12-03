@@ -9,6 +9,7 @@ Question texts are shown as button labels and with `st.text`: never as markdown.
 """
 
 import hashlib
+from collections.abc import Callable
 
 import streamlit as st
 
@@ -28,23 +29,28 @@ def _label(text: str) -> str:
     return "".join("\\" + c if c in "\\`*_[]()#+-.!<>:|~$" else c for c in text)
 
 
-def render_quick_questions() -> str | None:
-    """The quick-question buttons; the text of the one clicked this run, if any."""
+def render_quick_questions(on_click: Callable[[str], None]) -> None:
+    """The quick-question buttons. Clicking one calls `on_click(text)` before the next run, so
+    that run can show the question at once."""
     try:
         items = api_client.get("/quick-questions")
     except api_client.ApiError:
-        return None  # optional: the page works without them
+        return  # optional: the page works without them
     if notice := st.session_state.pop("quick_notice", None):
         st.caption(notice)
     if not items:
-        return None
-    chosen = None
+        return
     st.caption("Quick questions")
     with st.container(horizontal=True, gap="small"):
         for item in items:
             icon = ":material/lightbulb:" if item["suggested"] else ":material/bookmark:"
-            if st.button(_label(item["text"]), key=_key("quick", item["text"]), icon=icon):
-                chosen = item["text"]
+            st.button(
+                _label(item["text"]),
+                key=_key("quick", item["text"]),
+                icon=icon,
+                on_click=on_click,
+                args=(item["text"],),
+            )
         saved = [item for item in items if not item["suggested"]]
         if saved:
             with st.popover("Manage saved", icon=":material/edit:"):
@@ -58,7 +64,6 @@ def render_quick_questions() -> str | None:
                         help="Delete this saved question",
                     ):
                         _delete(item["id"])
-    return chosen
 
 
 def render_save_button(question: str, key: str) -> None:

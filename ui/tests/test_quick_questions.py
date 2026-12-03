@@ -128,3 +128,23 @@ def test_the_page_works_without_them(monkeypatch):
 
 def test_a_question_is_shown_as_typed_not_as_markdown():
     assert _label("**Q4** [link](x)") == "\\*\\*Q4\\*\\* \\[link\\]\\(x\\)"
+
+
+class FailingChat(FakeApi):
+    def __call__(self, method, path, **kwargs):
+        if (method, path) == ("POST", "/chat"):
+            self.asked.append(kwargs["json"]["question"])
+            raise ApiError(503, "The model is busy. Try again in a moment.")
+        return super().__call__(method, path, **kwargs)
+
+
+def test_a_failed_question_is_shown_with_its_error_and_not_asked_again(monkeypatch):
+    api = FailingChat()
+    at = page(monkeypatch, api)
+    at.button(key=_key("quick", SUGGESTION)).click().run()
+    assert not at.exception
+    assert SUGGESTION in [t.value for t in at.text]  # in the chat, as typed
+    assert f"Not answered: {SUGGESTION}" in [t.value for t in at.text]
+    assert "The model is busy. Try again in a moment." in [e.value for e in at.error]
+    at.run()  # the next interaction doesn't ask it again behind the user's back
+    assert api.asked == [SUGGESTION]
