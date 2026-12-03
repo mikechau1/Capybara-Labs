@@ -562,7 +562,10 @@ def test_demo_server_threads_are_searchable_with_links_back_to_discord(db: Sessi
     }
     guild = load_snapshot(DEMO).guild["id"]
     for doc in threads:
-        assert doc.link == f"https://discord.com/channels/{guild}/{doc.external_id.split(':')[1]}"
+        # Read from the saved copy, whose IDs are made up: a link to discord.com would open
+        # nothing, so it uses the reserved .example domain, which the UI never offers to open.
+        replayed = f"https://discord.example/channels/{guild}/{doc.external_id.split(':')[1]}"
+        assert doc.link == replayed
         chunks = db.scalars(select(Chunk).where(Chunk.document_id == doc.id)).all()
         assert chunks and all(c.source_type == SourceType.DISCORD for c in chunks)
     hits = db.scalars(select(Chunk).where(Chunk.text.contains("pain.001 version 03"))).all()

@@ -10,6 +10,11 @@ One source per department. Its config lists the channels to read and the sensiti
                   "1566...087": {"sensitivity": "internal"}},
      "replay": "seed/discord/demo-server.json"}       # optional: read a saved copy instead
 
+  A saved copy's server, channel and message IDs may be made up (the demo one is hand-written),
+  so its items link to discord.example, a reserved domain, instead of discord.com: the UI offers
+  "Open the original" only for links that can open (ui/components/document_viewer.py), as for
+  the mock tickets. Items read live link to Discord.
+
 - Only listed channels are ever requested, plus one server-wide "active threads" call whose
   results are filtered to threads of listed channels. Listed channels must be text,
   announcement or forum channels in that server.
@@ -85,6 +90,7 @@ log = logging.getLogger(__name__)
 REPO_ROOT = Path(__file__).resolve().parents[5]
 USER_AGENT = "DiscordBot (https://example.com/capybara-labs, 1.0)"
 DISCORD_LINK = "https://discord.com/channels"
+REPLAY_LINK = "https://discord.example/channels"  # a saved copy's IDs open nothing
 READABLE_CHANNELS = (TEXT, ANNOUNCEMENT, FORUM)
 READABLE_THREADS = (ANNOUNCEMENT_THREAD, PUBLIC_THREAD)  # never PRIVATE_THREAD
 CONTENT_TYPES = (0, 19)  # DEFAULT, REPLY; everything else is a system message
@@ -110,8 +116,10 @@ class DiscordConnector:
         client: Callable[[], httpx.Client],
         *,
         sleep: Callable[[float], None] = time.sleep,
+        link_base: str = DISCORD_LINK,
     ) -> None:
         self.guild_id = guild_id
+        self.link_base = link_base
         self.channels = channels
         self._client = client
         self._sleep = sleep
@@ -126,7 +134,10 @@ class DiscordConnector:
         if config.get("replay"):
             snapshot = _load_replay(str(config["replay"]), root or REPO_ROOT)
             return cls(
-                guild_id, rules, lambda: _http(settings.discord_api_base, "replay", snapshot)
+                guild_id,
+                rules,
+                lambda: _http(settings.discord_api_base, "replay", snapshot),
+                link_base=REPLAY_LINK,
             )
         if not settings.discord_bot_token:
             raise DiscordError("DISCORD_BOT_TOKEN is not set (see docs/discord-setup.md)")
@@ -202,7 +213,7 @@ class DiscordConnector:
             item = _document(
                 external_id=external_id,
                 title=f"#{channel['name']}: {thread['name']}",
-                link=f"{DISCORD_LINK}/{self.guild_id}/{thread['id']}",
+                link=f"{self.link_base}/{self.guild_id}/{thread['id']}",
                 messages=([starter] if starter else []) + history,
                 names=names,
                 sensitivity=rule.sensitivity,
@@ -218,7 +229,7 @@ class DiscordConnector:
             item = _document(
                 external_id=f"channel:{channel_id}:{day}",
                 title=f"#{channel['name']} on {day}",
-                link=f"{DISCORD_LINK}/{self.guild_id}/{channel_id}/{day_messages[0]['id']}",
+                link=f"{self.link_base}/{self.guild_id}/{channel_id}/{day_messages[0]['id']}",
                 messages=day_messages,
                 names=names,
                 sensitivity=rule.sensitivity,

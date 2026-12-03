@@ -65,6 +65,7 @@ def texts(at: AppTest) -> list[str]:
         ("https://discord.com/channels/1/2/3", True),
         ("seed/docs/finance/internal/q4-vendor-payments-hold.md", False),  # a repo path
         ("https://tickets.capybara-labs.example/browse/FIN-1042", False),  # the placeholder
+        ("https://discord.example/channels/1/2/3", False),  # Discord read from the saved copy
         ("http://discord.com/channels/1", False),  # not https
         ("javascript:alert(1)", False),
         ("", False),
