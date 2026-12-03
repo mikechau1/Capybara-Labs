@@ -281,6 +281,26 @@ def test_only_pending_requests_are_offered_for_a_decision(monkeypatch):
     assert [b.key for b in inbox.button if b.label == "Approve"] == ["approve-r1"]
 
 
+def test_the_requester_is_shown_by_name_not_id(monkeypatch):
+    api = FakeApi([a_request()])
+
+    def with_directory(method, path, **kwargs):
+        if path == "/directory":
+            people = [{"user_id": "u-eng-member", "display_name": "Eli Park",
+                       "department": "engineering", "role": "member"}]  # fmt: skip
+            return {"people": people, "departments": []}
+        return api(method, path, **kwargs)
+
+    inbox = page(monkeypatch, with_directory, "access_inbox", FIN_OWNER)
+    heading = inbox.markdown[0].value
+    assert heading.startswith("**Eli Park** (Engineering, member) asks for")
+    assert "u-eng-member" not in heading
+    inbox.button(key="approve-r1").click().run()
+    assert [s.value for s in inbox.success] == [
+        "Approved. Eli Park can read it from their next question."
+    ]
+
+
 def test_an_empty_inbox(monkeypatch):
     inbox = page(monkeypatch, FakeApi(), "access_inbox", FIN_OWNER)
     assert [c.value for c in inbox.caption][-1] == "Nothing waiting for a decision."

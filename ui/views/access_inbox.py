@@ -48,15 +48,26 @@ def render() -> None:
         st.caption("Nothing waiting for a decision.")
         return
     st.caption(f"{len(pending)} waiting for a decision")
+    names = _names()
     for req in pending:
-        _render_request(req)
+        _render_request(req, names.get(req["requester_id"], req["requester_id"]))
 
 
-def _render_request(req: dict) -> None:
+def _names() -> dict[str, str]:
+    """Each user ID's display name, from the people list the Policies page uses
+    (GET /directory). Empty if it can't be read: the page then shows IDs, as before."""
+    try:
+        directory = api_client.get("/directory")
+        return {p["user_id"]: p["display_name"] for p in directory["people"]}
+    except (api_client.ApiError, ValueError, KeyError, TypeError):
+        return {}
+
+
+def _render_request(req: dict, who: str) -> None:
     rid = req["id"]
     with st.container(border=True):
         st.markdown(
-            f"**{req['requester_id']}** ({req['requester_department'].title()}, "
+            f"**{who}** ({req['requester_department'].title()}, "
             f"{req['requester_role']}) asks for **{req['department'].title()} "
             f"{req['source_type']}**"
         )
@@ -101,16 +112,16 @@ def _render_request(req: dict) -> None:
                 st.error(TOO_SOON)  # and the Deny form below still shows
             else:
                 body = {k: grant[k] for k in ("max_sensitivity", "expires_at")}
-                _decide(req, "approve", body | {"note": note.strip() or None})
+                _decide(req, who, "approve", body | {"note": note.strip() or None})
 
         # ---- REGION: deny form ----
         with st.expander("Deny"):
             reason = st.text_area("Reason (optional)", max_chars=MAX_NOTE, key=f"deny-note-{rid}")
             if st.button("Deny request", key=f"deny-{rid}"):
-                _decide(req, "deny", {"note": reason.strip() or None})
+                _decide(req, who, "deny", {"note": reason.strip() or None})
 
 
-def _decide(req: dict, action: str, body: dict) -> None:
+def _decide(req: dict, who: str, action: str, body: dict) -> None:
     try:
         api_client.post(f"/access-requests/{req['id']}/{action}", json=body)
     except api_client.ApiError as err:
@@ -126,7 +137,6 @@ def _decide(req: dict, action: str, body: dict) -> None:
             st.error(err.detail)  # the API's own words, e.g. not yours to decide
         return
     _forget_count()
-    who = req["requester_id"]
     st.session_state["inbox_flash"] = (
         f"Approved. {who} can read it from their next question."
         if action == "approve"
