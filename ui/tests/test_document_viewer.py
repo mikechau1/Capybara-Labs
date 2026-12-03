@@ -3,6 +3,7 @@
 import pytest
 from streamlit.testing.v1 import AppTest
 
+from components.document_body import escape
 from components.document_viewer import NOT_AVAILABLE, web_link
 from core import api_client
 from core.api_client import ApiError
@@ -76,15 +77,18 @@ def test_only_real_https_addresses_count_as_web_links(link, opens):
     assert (web_link(link) is not None) is opens
 
 
-def test_open_shows_the_whole_document_as_plain_text(monkeypatch):
+def test_open_shows_the_whole_document_laid_out_and_as_written(monkeypatch):
     api = FakeApi(DOCUMENT)
     at = panel(monkeypatch, api, source())
     assert not at.get("link_button")  # a docs path is never a link
     at.button[0].click().run()
     assert not at.exception
     assert api.paths == [f"/documents/{DOC_ID}"]
-    assert DOCUMENT["text"] in texts(at)  # shown as written: no markdown, so no live link
-    assert not any("evil.example" in m.value for m in at.markdown)
+    shown = [m.value for m in at.markdown]
+    # Each paragraph, every character as written; nothing in it is read as markdown.
+    assert escape("Q4 vendor payments have been on hold since November 4.") in shown
+    assert any(m.endswith(escape("[evil](https://evil.example)")) for m in shown)
+    assert not any("](" in m or "https://" in m for m in shown)
     # Says how widely it may be read, like the sources panel.
     assert any(c.value == "Finance · Docs · :material/lock: Internal" for c in at.caption)
 

@@ -6,10 +6,11 @@ The API (GET /documents/{id}) returns it only if the user's access allows its po
 answers 404 otherwise, the same as for a document that no longer exists, so this says only
 that it isn't available. Every view is in the audit log.
 
-The text is a document's own words, from any connector, so it is shown with `st.text` (no
-markdown, links or images). Its original is linked only when that is a real web address
-(`web_link`): a docs file's link is a path in the repo and the mock tickets' is a placeholder,
-and neither opens anywhere.
+The text is a document's own words, from any connector. It is laid out by kind (headings,
+lists, tables, ticket fields, chat messages: components/document_body.py), and every character
+of it is shown as written: no markdown, links or images. Its original is linked only when
+that is a real web address (`web_link`): a docs file's link is a path in the repo, and the mock
+tickets' and the saved Discord copy's are placeholders, so none of those open anywhere.
 """
 
 from urllib.parse import urlparse
@@ -17,6 +18,7 @@ from urllib.parse import urlparse
 import streamlit as st
 
 from components.common import item_caption, show_api_error
+from components.document_body import blocks, escape, render_blocks
 from core import api_client
 
 NOT_AVAILABLE = "This document isn't available to you, or it no longer exists."
@@ -43,10 +45,14 @@ def open_document(document_id: str) -> None:
         else:
             show_api_error(err)
         return
-    st.text(document["title"])
+    st.subheader(escape(document["title"]), anchor=False)
     st.caption(item_caption(document))
     original = web_link(document.get("link"))
     if original:
         st.link_button("Open the original", original)
     st.divider()
-    st.text(document["text"] or "(This document has no text.)")
+    found = blocks(document["source_type"], document["title"], document["text"] or "")
+    if found:
+        render_blocks(found)
+    else:
+        st.caption("(This document has no text.)")
