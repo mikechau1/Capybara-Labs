@@ -26,7 +26,12 @@ DEV_USERNAMES = [
 def ensure_logged_in() -> None:
     """Stop the page until someone is logged in."""
     if config.AUTH_MODE == "dev":
-        st.sidebar.selectbox("Dev login (AUTH_MODE=dev)", DEV_USERNAMES, key="dev_user")
+        st.sidebar.selectbox(
+            "Dev login (AUTH_MODE=dev)",
+            DEV_USERNAMES,
+            key="dev_user",
+            on_change=_forget_previous_user,
+        )
         return
     if _cookie_secret_is_placeholder():
         st.error(
@@ -44,6 +49,25 @@ def ensure_logged_in() -> None:
             on_click=st.login,
         )
         st.stop()
+
+
+# What the chat page keeps for the user on screen (views/chat.py, components/conversation_list.py,
+# components/quick_questions.py).
+_PER_USER_STATE = (
+    "conversation_id",
+    "chat_turns",
+    "conversation_notice",
+    "pending_question",
+    "quick_notice",
+)
+
+
+def _forget_previous_user() -> None:
+    """Dev login switched: the page starts clean for the new user. Otherwise the previous user's
+    open conversation is missing from the new user's list, and the page would say it was closed
+    because their access changed."""
+    for key in _PER_USER_STATE:
+        st.session_state.pop(key, None)
 
 
 def _cookie_secret_is_placeholder() -> bool:

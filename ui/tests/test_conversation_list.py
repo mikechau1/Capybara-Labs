@@ -155,7 +155,7 @@ def test_a_conversation_closed_meanwhile_starts_afresh(monkeypatch):
     at = AppTest.from_function(_page, kwargs={"me": ME}).run()
     at.sidebar.button(key="conv-c1").click().run()
     assert not at.exception
-    assert at.session_state["conversation_id"] is None
+    assert at.session_state["chat_turns"] == []  # a new conversation starts
     assert CLOSED in " ".join(c.value for c in at.sidebar.caption)
 
 
@@ -219,7 +219,7 @@ def test_a_conversation_that_leaves_the_list_takes_its_answers_off_the_page(monk
     api.listed.remove("c1")  # closed by the next list call
     at.run()
     assert not at.exception
-    assert at.session_state["conversation_id"] is None
+    assert at.session_state["chat_turns"] == []  # a new conversation starts
     assert "Nightly at 02:00 UTC" not in _shown(at)
     assert CLOSED in " ".join(c.value for c in at.sidebar.caption)
 
@@ -235,7 +235,7 @@ def test_new_conversation_clears_the_page_at_once(monkeypatch):
     [new] = [b for b in at.sidebar.button if b.label == "New conversation"]
     new.click().run()
     assert not at.exception
-    assert at.session_state["conversation_id"] is None
+    assert at.session_state["chat_turns"] == []  # a new conversation starts
     assert "Nightly at 02:00 UTC" not in _shown(at)
 
 
@@ -278,7 +278,7 @@ def test_deleting_the_open_conversation_clears_the_chat(monkeypatch):
     assert not at.exception
     assert api.deleted == ["c1"]
     assert "Nightly at 02:00 UTC" not in _shown(at)
-    assert at.session_state["conversation_id"] is None
+    assert at.session_state["chat_turns"] == []  # a new conversation starts
     captions = [c.value for c in at.sidebar.caption]
     assert DELETED in captions and CLOSED not in captions  # not "your access changed"
 
@@ -291,3 +291,41 @@ def test_a_failed_delete_keeps_the_conversation_and_says_why(monkeypatch):
     assert not at.exception
     assert "conv-c2" in [b.key for b in at.sidebar.button]
     assert "The API failed." in [c.value for c in at.sidebar.caption]
+
+
+def _logged_in_page() -> None:
+    from core import auth
+    from views import chat
+
+    auth.ensure_logged_in()  # the sidebar's Dev login list
+    chat.render()
+
+
+def test_switching_dev_user_clears_the_chat_without_saying_access_changed(monkeypatch):
+    import streamlit as st
+
+    from core import config
+
+    def api(method, path, **kwargs):
+        user = st.session_state.get("dev_user", "eng.member")
+        if path == "/conversations":  # only Eli has a conversation
+            when = STORED["updated_at"]
+            return [{"id": "c1", "title": "c1", "updated_at": when}] if user == "eng.member" else []
+        if path == "/conversations/c1":
+            return STORED
+        if path == "/me":
+            return {**ME, "username": user}
+        raise ApiError(501, "Not implemented yet.")
+
+    monkeypatch.setattr(config, "AUTH_MODE", "dev")
+    monkeypatch.setattr(api_client, "_request", api)
+    at = AppTest.from_function(_logged_in_page).run()
+    at.sidebar.button(key="conv-c1").click().run()
+    assert "Nightly at 02:00 UTC" in _shown(at)
+
+    at.sidebar.selectbox[0].select("fin.member").run()
+
+    assert not at.exception
+    assert "Nightly at 02:00 UTC" not in _shown(at)  # Eli's answers leave the page
+    assert CLOSED not in [c.value for c in at.sidebar.caption]  # and nothing says access changed
+    assert at.session_state["chat_turns"] == []  # a new conversation starts
