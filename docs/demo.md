@@ -136,7 +136,7 @@ question."
 
 **No Discord token** (the fallback, rehearsed):
 1. From the repo root: `cp docs/demo/engineering-offsite.md seed/docs/engineering/public/`.
-2. **As `eng.owner`:** **Sources** → `engineering-docs` → **Sync now**. The item count goes from 6 to 7.
+2. **As `eng.owner`:** **Sources** → `engineering-docs` → **Sync now**. The item count goes from 9 to 10.
 
 **Then, as `fin.member`, ask:** `When and where is the Engineering offsite?`
 - **Expected:** January 21 and 22, 2027, Seabright Hall in Santa Cruz, organizer Maya Chen, cited from the new item.

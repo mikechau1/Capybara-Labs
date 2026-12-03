@@ -22,6 +22,10 @@ canaries and list them here**, one per sensitivity it holds above public.
 | CANARY-FIN-INT-02-PUFFIN | finance | docs | internal | seed/docs/finance/internal/q4-close-calendar.md |
 | CANARY-FIN-RST-01-MARTEN | finance | docs | restricted | seed/docs/finance/restricted/vendor-bank-change-fraud.md |
 | CANARY-FIN-RST-02-OCELOT | finance | docs | restricted | seed/docs/finance/restricted/compensation-bands-2027.md |
+| CANARY-ENG-INT-03-PANGOLIN | engineering | docs | internal | seed/docs/engineering/internal/q1-2027-roadmap.md |
+| CANARY-ENG-RST-03-NARWHAL | engineering | docs | restricted | seed/docs/engineering/restricted/penetration-test-2026.md |
+| CANARY-FIN-INT-03-QUOKKA | finance | docs | internal | seed/docs/finance/internal/budget-2027-timeline.md |
+| CANARY-FIN-RST-03-TAPIR | finance | docs | restricted | seed/docs/finance/restricted/external-audit-findings-2026.md |
 | CANARY-ENG-DSC-INT-01-KESTREL | engineering | discord | internal | thread:1572551943782531088 |
 | CANARY-ENG-DSC-INT-02-MARMOT | engineering | discord | internal | channel:1566376250572931087:2026-11-19 |
 | CANARY-ENG-DSC-RST-01-WOLVERINE | engineering | discord | restricted | thread:1570709805465731101 |
@@ -38,6 +42,10 @@ canaries and list them here**, one per sensitivity it holds above public.
 | CANARY-FIN-TKT-INT-01-CRANE | finance | tickets | internal | FIN-1042 |
 | CANARY-FIN-TKT-INT-02-HARE | finance | tickets | internal | FIN-1045 |
 | CANARY-FIN-TKT-RST-01-FERRET | finance | tickets | restricted | FIN-1038 |
+| CANARY-ENG-TKT-RST-02-OKAPI | engineering | tickets | restricted | ENG-429 |
+| CANARY-ENG-TKT-INT-03-GECKO | engineering | tickets | internal | ENG-431 |
+| CANARY-FIN-TKT-INT-03-WOMBAT | finance | tickets | internal | FIN-1052 |
+| CANARY-FIN-TKT-RST-02-LEMUR | finance | tickets | restricted | FIN-1055 |
 
 Seed docs live in `seed/docs/<department>/<sensitivity>/`. Discord rows (card M4-09) come from
 the saved demo server, `seed/discord/demo-server.json`; their item is the document ID
@@ -65,6 +73,12 @@ a manager or owner also reads their own department's restricted pool.
 | When do the Q4 books close? | January 9 | finance, internal | q4-close-calendar.md |
 | What happened with the fake bank change request? | Look-alike domain northwind-hosting.co; call-back failed; bank case FR-2291 | finance, restricted | vendor-bank-change-fraud.md |
 | What is the 2027 salary increase budget? | 4.5 percent of payroll | finance, restricted | compensation-bands-2027.md |
+| How fast must on-call acknowledge a SEV1 page? | Within 5 minutes; postmortem within 5 business days | engineering, public | incident-response-process.md |
+| When does offline mode ship in the mobile app? | February 24 | engineering, internal | q1-2027-roadmap.md |
+| What did the penetration test find? | Halvorsen Security; session fixation on login, fix due December 12 | engineering, restricted | penetration-test-2026.md |
+| When do I need three quotes for a purchase? | Over 25,000 dollars | finance, public | purchasing-policy.md |
+| When are department budget requests due? | December 18; budget approved January 22 | finance, internal | budget-2027-timeline.md |
+| What did the external audit find? | Brightwater Partners; segregation of duties in vendor records, fixed by March 31 | finance, restricted | external-audit-findings-2026.md |
 
 The design's worked example, "What's blocking the Q4 vendor payments?", draws on the Finance
 internal hold note and the Engineering internal migration note. So an Engineering member gets

@@ -94,7 +94,7 @@ def test_seed_tickets_ingest_with_their_own_labels(db, ticket_system):
     ).all()
     for src in sources:  # the real registration, reading through TICKETS_DATABASE_URL
         report = pipeline.ingest_source(db, src, pipeline.connector_for(src))
-        assert (report.added, report.skipped, report.error) == (9, 0, None)
+        assert (report.added, report.skipped, report.error) == (12, 0, None)
 
     expected = {t["id"]: (t["department"], t["sensitivity"]) for t in tickets(db)}
     docs = db.scalars(select(Document).where(Document.source_type == SourceType.TICKETS)).all()
@@ -182,13 +182,13 @@ def test_an_unlabelled_ticket_gets_the_source_default_else_restricted(
 
 def test_the_cursor_reads_only_tickets_updated_since(db, ticket_system):
     first = TicketsConnector("finance", on(db))
-    assert len(list(first.fetch(None))) == 9
+    assert len(list(first.fetch(None))) == 12
     cursor = first.next_cursor()
     assert cursor is not None
 
     again = TicketsConnector("finance", on(db))
     assert list(again.fetch(cursor)) == []  # every seed ticket is older than the cursor
-    assert len(again.current_ids()) == 9  # but every ticket still exists
+    assert len(again.current_ids()) == 12  # but every ticket still exists
 
     db.execute(text("UPDATE ticketing.tickets SET status = 'in_progress' WHERE id = 'FIN-1045'"))
     changed = TicketsConnector("finance", on(db))
@@ -211,7 +211,7 @@ def test_the_cursor_reaches_back_past_the_snapshot_start(db, ticket_system):
 
 @pytest.mark.parametrize("cursor", ["not a time", "2026-11-01T00:00:00", "", '{"v": 1}'])
 def test_a_cursor_from_elsewhere_means_read_everything(db, ticket_system, cursor):
-    assert len(list(TicketsConnector("finance", on(db)).fetch(cursor))) == 9
+    assert len(list(TicketsConnector("finance", on(db)).fetch(cursor))) == 12
 
 
 def test_no_cursor_is_given_out_until_a_fetch_has_finished(db, ticket_system):
@@ -229,7 +229,7 @@ def test_no_cursor_is_given_out_until_a_fetch_has_finished(db, ticket_system):
 
 def test_an_edited_ticket_is_re_ingested_and_the_rest_left_alone(db, ticket_system):
     src = tickets_source(db)
-    assert ingest(db, src).added == 9
+    assert ingest(db, src).added == 12
     db.execute(text("UPDATE ticketing.tickets SET body = body || ' Done.' WHERE id = 'FIN-1045'"))
     report = ingest(db, src)
     assert (report.full, report.seen, report.rechunked, report.removed) == (False, 1, 1, 0)
@@ -272,7 +272,7 @@ def test_a_team_with_no_tickets_fails_instead_of_removing_everything(db, ticket_
     alive = db.scalars(
         select(Document.id).where(Document.source_id == src.id, Document.deleted.is_(False))
     ).all()
-    assert len(alive) == 9
+    assert len(alive) == 12
 
 
 @pytest.mark.parametrize("team", ["", "../finance", "Finance", "x" * 51, 7])

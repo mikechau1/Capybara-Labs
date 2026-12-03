@@ -99,8 +99,8 @@ def test_the_same_question_gives_different_numbers_for_different_access(company)
         .total
         for user in ("fin.owner", "fin.member", "eng.member")
     }
-    # 9 Finance tickets: 3 public, 4 internal, 2 restricted (seed/tickets/tickets.sql).
-    assert totals == {"fin.owner": 9, "fin.member": 7, "eng.member": 3}
+    # 12 Finance tickets: 4 public, 5 internal, 3 restricted (seed/tickets/tickets.sql).
+    assert totals == {"fin.owner": 12, "fin.member": 9, "eng.member": 4}
 
 
 @pytest.mark.parametrize("username", USERS)
@@ -158,7 +158,7 @@ def test_the_count_says_which_levels_it_covers(company):
     assert source.document_title == "Ticket count: Finance (ticket_count_by_status)"
     assert "Counted: public tickets only, the ones you can read." in source.text
     assert "Not counted: internal and restricted tickets." in source.text
-    assert "Open: 1.\nIn progress: 0.\nResolved: 0.\nClosed: 2.\nTotal: 3." in source.text
+    assert "Open: 1.\nIn progress: 0.\nResolved: 1.\nClosed: 2.\nTotal: 4." in source.text
     assert source.chunk_id.startswith(METRIC_ID_PREFIX)
     assert (source.department, source.source_type) == ("finance", SourceType.TICKETS)
 
@@ -196,7 +196,7 @@ def test_an_unlabelled_ticket_is_counted_at_the_level_ingestion_gives_it(
         {"department": "finance"},
         connect=on(company),
     )
-    assert result.counts[0].total == 7 + fin_member_sees_it
+    assert result.counts[0].total == 9 + fin_member_sees_it
 
 
 # Done when: no access to a department's tickets gives the denial notice, not a zero
@@ -322,7 +322,7 @@ def test_a_counting_question_is_answered_with_a_cited_count(ingested):
     response = ask(ingested, "fin.member", llm)
     assert response.status == "answered"
     assert response.sources[0].title == "Ticket count: Finance (ticket_count_by_status)"
-    assert "Total: 7." in plain_text(response.answer)  # the stub repeats what it cites
+    assert "Total: 9." in plain_text(response.answer)  # the stub repeats what it cites
     assert plain_text(response.answer).endswith(pipeline.METRIC_NOTE)
     # The planner was offered the metrics, by name and fixed description.
     assert llm.calls[0].arguments["metrics"] == descriptions()
@@ -342,8 +342,8 @@ def test_two_users_asking_the_same_question_get_different_counts(ingested):
     llm = lambda: Counting("ticket_count_by_status", {"department": "finance"})  # noqa: E731
     owner = ask(ingested, "fin.owner", llm())
     engineer = ask(ingested, "eng.member", llm())
-    assert "Total: 9." in plain_text(owner.answer)
-    assert "Total: 3." in plain_text(engineer.answer)
+    assert "Total: 12." in plain_text(owner.answer)
+    assert "Total: 4." in plain_text(engineer.answer)
     # The engineer also gets the denial notice for Finance tickets above public.
     assert [(d.department, d.source_type) for d in engineer.denied] == [
         ("finance", SourceType.TICKETS)
@@ -404,7 +404,7 @@ def test_a_metric_naming_a_department_brings_its_denial_even_if_the_searches_don
     assert [(d.department, d.source_type) for d in response.denied] == [
         ("finance", SourceType.TICKETS)
     ]
-    assert "Total: 3." in plain_text(response.answer)  # public Finance tickets, said so
+    assert "Total: 4." in plain_text(response.answer)  # public Finance tickets, said so
 
 
 # Found in review of #41
@@ -431,7 +431,7 @@ def test_a_team_read_by_two_sources_of_a_department_is_counted_once(company):
     twin.config = {"department": "finance"}
     company.flush()
     result = count_for(company, "fin.owner", "ticket_count_by_status", department="finance")
-    assert result.counts[0].total == 9
+    assert result.counts[0].total == 12
 
 
 def test_the_counting_queries_stop_at_the_deadline(company):
