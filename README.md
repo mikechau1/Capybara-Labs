@@ -7,6 +7,7 @@ CMPE 272 project: a chatbot that answers questions from company data across depa
 - Demo script: [docs/demo.md](docs/demo.md)
 - How we work: [CONTRIBUTING.md](CONTRIBUTING.md)
 - Course rubric: [docs/course-rubric.md](docs/course-rubric.md)
+- Test cases and results, with screenshots: [docs/test-results.md](docs/test-results.md)
 - Tasks: [project board](https://github.com/users/mikechau1/projects/2)
 
 ## Run it
