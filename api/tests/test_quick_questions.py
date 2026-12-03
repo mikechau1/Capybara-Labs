@@ -32,13 +32,24 @@ def save(api: TestClient, user: str, text: str):
 def test_every_demo_user_gets_suggestions_for_their_kind_of_user(user):
     principal = DEV_USERS[user]
     suggestions = suggested_for(principal)
-    assert 3 <= len(suggestions) <= 5
+    assert 7 <= len(suggestions) <= 8
     expected = (
         SUGGESTED_FOR_ADMIN
         if principal.is_admin
         else SUGGESTED[(principal.department, principal.role)]
     )
     assert suggestions == expected
+
+
+def test_each_kind_of_user_has_questions_of_its_own():
+    """Besides the shared demo questions, each kind of user gets at least three no other kind
+    gets, about what they in particular can read."""
+    kinds = {**{f"{d}/{r}": qs for (d, r), qs in SUGGESTED.items()}, "admin": SUGGESTED_FOR_ADMIN}
+    for kind, questions in kinds.items():
+        assert len(set(questions)) == len(questions), kind  # no repeats in one list
+        others = {q for k, qs in kinds.items() if k != kind for q in qs}
+        own = [q for q in questions if q not in others]
+        assert len(own) >= 3, (kind, own)
 
 
 def test_every_suggestion_is_a_valid_question():
