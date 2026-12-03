@@ -10,9 +10,11 @@ The create form says in plain words what will become readable before anything is
 "Managers and above in any department can read Finance tickets labelled internal or below,
 until 16 December 2026." `describe_grant` writes that sentence, for the form and the table alike.
 
-Department names are shown title-cased from their ids ("finance" -> "Finance"): the API has no
-department list yet, so the form takes a department id (or "any") as text, and the API refuses
-an unknown one with a clear message.
+The person and the department are picked from lists (GET /directory: the company's people by
+name, and its departments), so nobody types an ID. If the directory can't be loaded, the form
+falls back to typing a user ID or a department ID (or "any"), and the API refuses an unknown
+one with a clear message. Department names elsewhere are shown title-cased from their ids
+("finance" -> "Finance").
 """
 
 import re
@@ -28,6 +30,7 @@ ROLE_WORDS = {"member": "Members", "manager": "Managers", "owner": "Owners"}
 LEVELS = {"internal": "internal", "restricted": "restricted"}
 SOURCE_WORDS = {"docs": "docs", "tickets": "tickets", "discord": "Discord messages"}
 DEFAULT_DAYS = 30
+CHOOSE_PERSON = "Choose the person to grant access to."
 # What the grants API accepts (api/app/modules/policies/schemas.py), checked here first so a
 # mistake is explained before anything is sent.
 DEPARTMENT_ID = re.compile(r"^[a-z0-9][a-z0-9-]*$")
@@ -140,21 +143,54 @@ def render() -> None:
             _revoke_row(grant)
 
 
+def _directory() -> dict | None:
+    """The people and departments a grant can name, or None to fall back to typing IDs."""
+    try:
+        return api_client.get("/directory")
+    except api_client.ApiError:
+        return None
+
+
 def _create_form(department: str) -> None:
     with st.expander("Create a grant", icon=":material/add:", expanded=False):
         kind = st.radio(
             "Who", ["Everyone in a department", "One person"], horizontal=True, key="grant_kind"
         )
+        directory = _directory()
         body: dict = {}
-        if kind == "One person":
+        if kind == "One person" and directory:
+            people = {p["user_id"]: p for p in directory["people"]}
+            chosen = st.selectbox(
+                "Person",
+                list(people),
+                index=None,
+                placeholder="Choose a person",
+                format_func=lambda u: (
+                    f"{people[u]['display_name']} ({people[u]['department'].title()} "
+                    f"{people[u]['role']})"
+                ),
+                key="grant_user_pick",
+            )
+            body["grantee_user_id"] = chosen or ""
+            problem = None if chosen else CHOOSE_PERSON
+        elif kind == "One person":
             body["grantee_user_id"] = st.text_input("User ID", key="grant_user").strip()
             problem = _user_id_problem(body["grantee_user_id"])
         else:
-            body["grantee_department"] = (
-                st.text_input("Department ID, or any", value="any", key="grant_department")
-                .strip()
-                .lower()
-            )
+            if directory:
+                names = {d["id"]: d["name"] for d in directory["departments"]}
+                body["grantee_department"] = st.selectbox(
+                    "Department",
+                    ["any", *names],
+                    format_func=lambda d: "Any department" if d == "any" else names[d],
+                    key="grant_department_pick",
+                )
+            else:
+                body["grantee_department"] = (
+                    st.text_input("Department ID, or any", value="any", key="grant_department")
+                    .strip()
+                    .lower()
+                )
             problem = _department_problem(body["grantee_department"])
             body["grantee_min_role"] = st.selectbox(
                 "From which role up",

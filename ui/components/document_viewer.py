@@ -18,7 +18,7 @@ from urllib.parse import urlparse
 import streamlit as st
 
 from components.common import item_caption, show_api_error
-from components.document_body import blocks, escape, render_blocks
+from components.document_body import ORIGIN_ICONS, blocks, escape, origin, render_blocks
 from core import api_client
 
 NOT_AVAILABLE = "This document isn't available to you, or it no longer exists."
@@ -47,6 +47,8 @@ def open_document(document_id: str) -> None:
         return
     st.subheader(escape(document["title"]), anchor=False)
     st.caption(item_caption(document))
+    if where := origin(document):
+        st.caption(f"{ORIGIN_ICONS.get(document['source_type'], '')} {escape(where)}".strip())
     original = web_link(document.get("link"))
     if original:
         st.link_button("Open the original", original)

@@ -89,6 +89,9 @@ def test_open_shows_the_whole_document_laid_out_and_as_written(monkeypatch):
     assert escape("Q4 vendor payments have been on hold since November 4.") in shown
     assert any(m.endswith(escape("[evil](https://evil.example)")) for m in shown)
     assert not any("](" in m or "https://" in m for m in shown)
+    # Tied to its source: the file it came from, under the title.
+    where = ":material/description: " + escape("File " + DOCUMENT["link"])
+    assert where in [c.value for c in at.caption]
     # Says how widely it may be read, like the sources panel.
     assert any(c.value == "Finance · Docs · :material/lock: Internal" for c in at.caption)
 

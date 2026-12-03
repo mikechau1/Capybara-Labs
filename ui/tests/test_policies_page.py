@@ -392,3 +392,63 @@ def test_a_day_that_ends_while_the_form_is_open_is_refused_not_swapped(monkeypat
     assert api.posts() == []
     assert at.date_input(key="grant_until").value == date(2026, 12, 1)  # still what they chose
     assert any("pick a later day" in e.value for e in at.error)
+
+
+# Dropdowns from GET /directory (the free-text fields above stay as the fallback)
+
+ELI = {
+    "user_id": "u-eli",
+    "display_name": "Eli Park",
+    "department": "engineering",
+    "role": "member",
+}
+MAYA = {"user_id": "u-maya", "display_name": "Maya Chen", "department": "engineering"}
+DIRECTORY = {
+    "people": [ELI, MAYA | {"role": "manager"}],
+    "departments": [
+        {"id": "engineering", "name": "Engineering"},
+        {"id": "finance", "name": "Finance"},
+    ],
+}
+
+
+class DirectoryApi(FakeApi):
+    def __call__(self, method, path, **kwargs):
+        if path == "/directory":
+            self.calls.append((method, path, None))
+            return DIRECTORY
+        return super().__call__(method, path, **kwargs)
+
+
+def test_the_department_is_chosen_from_a_list(monkeypatch):
+    api = DirectoryApi([])
+    at = run(monkeypatch, api)
+    pick = at.selectbox(key="grant_department_pick")
+    assert pick.options == ["Any department", "Engineering", "Finance"]
+    assert pick.value == "any"  # the default, as before
+    pick.set_value("engineering")
+    at.date_input(key="grant_until").set_value(DAY)
+    at.button(key="grant_create").click().run()
+    [(_, body)] = api.posts()
+    assert body["grantee_department"] == "engineering"
+    assert not at.text_input  # no typing needed
+
+
+def test_the_person_is_chosen_from_a_list_by_name(monkeypatch):
+    api = DirectoryApi([])
+    at = run(monkeypatch, api)
+    at.radio(key="grant_kind").set_value("One person").run()
+    pick = at.selectbox(key="grant_user_pick")
+    assert pick.options == ["Eli Park (Engineering member)", "Maya Chen (Engineering manager)"]
+    assert pick.value is None  # nobody until chosen: no grant goes to a default person
+    assert "Choose the person" in texts(at)
+    pick.set_value("u-maya").run()
+    at.button(key="grant_create").click().run()
+    [(_, body)] = api.posts()
+    assert body["grantee_user_id"] == "u-maya"
+
+
+def test_without_the_directory_the_fields_are_typed(monkeypatch):
+    at = run(monkeypatch, FakeApi([]))  # /directory answers 501
+    assert at.text_input(key="grant_department").value == "any"
+    assert not [s for s in at.selectbox if s.key in ("grant_department_pick", "grant_user_pick")]

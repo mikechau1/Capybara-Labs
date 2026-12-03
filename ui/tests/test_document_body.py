@@ -126,3 +126,37 @@ def test_a_label_and_value_line_is_never_a_heading():
 def test_a_ticket_has_no_headings():
     found = blocks("tickets", "T", TICKET + "\n\nDone on Friday")
     assert "heading" not in [b.kind for b in found]
+
+
+def test_each_kind_says_where_it_comes_from():
+    from components.document_body import origin
+
+    doc = {
+        "source_type": "docs",
+        "title": "Expense policy",
+        "link": "seed/docs/finance/public/expense-policy.md",
+        "updated_at": "2026-11-20T10:00:00Z",
+    }
+    ticket = {
+        "source_type": "tickets",
+        "title": "FIN-1042 Pay the held Q4 vendor invoices",
+        "link": "https://tickets.capybara-labs.example/browse/FIN-1042",
+        "updated_at": None,
+    }
+    day = {
+        "source_type": "discord",
+        "title": "#fin-announcements on 2026-11-02",
+        "link": "https://discord.example/channels/1/2/3",
+        "updated_at": None,
+    }
+    thread = {
+        "source_type": "discord",
+        "title": "#eng-payments: ENG-412: export pain.001 v03",
+        "link": "https://discord.example/channels/1/4",
+        "updated_at": None,
+    }
+    assert origin(doc) == "File seed/docs/finance/public/expense-policy.md · updated 2026-11-20"
+    assert origin(ticket) == "Ticket FIN-1042 in the ticketing system"
+    assert origin(day) == "Messages in the #fin-announcements Discord channel"
+    assert origin(thread) == "A thread in the #eng-payments Discord channel"
+    assert origin({"source_type": "docs", "title": "T", "link": "", "updated_at": None}) == ""

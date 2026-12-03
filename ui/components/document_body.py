@@ -43,6 +43,39 @@ class Block:
     ordered: bool = False
 
 
+_TICKET_ID = re.compile(r"^[A-Z][A-Z0-9]*-\d+$")
+_CHANNEL = re.compile(r"^(#[\w-]+)(:?)")
+ORIGIN_ICONS = {
+    "docs": ":material/description:",
+    "tickets": ":material/confirmation_number:",
+    "discord": ":material/forum:",
+}
+
+
+def origin(document: dict) -> str:
+    """Where the item lives, in words: its file, its ticket ID or its Discord channel. Shown
+    under the title so a document reads as tied to its source even when its link opens
+    nothing (a repo path, the mock tickets' placeholder, the saved Discord copy)."""
+    kind, title, link = document["source_type"], document["title"], document.get("link") or ""
+    where = ""
+    if kind == "docs" and link and not link.startswith(("http://", "https://")):
+        where = f"File {link}"
+    elif kind == "tickets":
+        first = title.split(" ", 1)[0]
+        ticket = first if _TICKET_ID.match(first) else link.rstrip("/").rsplit("/", 1)[-1]
+        where = f"Ticket {ticket} in the ticketing system" if _TICKET_ID.match(ticket) else ""
+    elif kind == "discord" and (match := _CHANNEL.match(title)):
+        channel, thread = match.groups()
+        where = (
+            f"A thread in the {channel} Discord channel"
+            if thread
+            else f"Messages in the {channel} Discord channel"
+        )
+    if where and (updated := str(document.get("updated_at") or "")[:10]) and kind == "docs":
+        where += f" · updated {updated}"
+    return where
+
+
 def escape(text: str) -> str:
     """`text` for st.markdown, shown exactly as written: no formatting, links or HTML."""
     return "".join("\\" + c if c in _PUNCTUATION else c for c in text)
