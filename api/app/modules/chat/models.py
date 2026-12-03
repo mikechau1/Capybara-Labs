@@ -2,6 +2,7 @@
 
 - conversations: one user's conversation, with the fingerprint of the scope it was held under
 - messages: its turns, in order
+- quick_questions: a user's saved questions, asked again with one click (chat/quick_questions.py)
 
 A conversation belongs to exactly one user and is only ever read by them. It stores the
 fingerprint of the user's scope (`Scope.fingerprint`, card M2-02) from when it started. If the
@@ -93,4 +94,20 @@ class Message(Base):
     # ("None of the places that could answer this are open to you"). NULL on questions, and on
     # answers stored before migration 0009, which the page shows as "answered", as it did then.
     status: Mapped[str | None] = mapped_column(String(20))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class QuickQuestion(Base):
+    __tablename__ = "quick_questions"
+    __table_args__ = (
+        CheckConstraint("char_length(text) BETWEEN 1 AND 500", name="text_length"),
+        CheckConstraint(f"user_id ~ '{_NOT_BLANK}'", name="user_id_not_empty"),
+        UniqueConstraint("user_id", "text", name="uq_quick_questions_user_text"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        primary_key=True, default=uuid.uuid4, server_default=sql("gen_random_uuid()")
+    )
+    user_id: Mapped[str] = mapped_column(String(255))
+    text: Mapped[str] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

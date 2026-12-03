@@ -8,9 +8,16 @@ from fastapi import APIRouter, Depends, Response
 from app.config import Settings, get_settings
 from app.db import DbSession
 from app.modules.auth.dependencies import CurrentUser
-from app.modules.chat import conversations, pipeline
+from app.modules.chat import conversations, pipeline, quick_questions
 from app.modules.chat.rate_limit import RateLimiter
-from app.modules.chat.schemas import ChatRequest, ChatResponse, Conversation, ConversationSummary
+from app.modules.chat.schemas import (
+    ChatRequest,
+    ChatResponse,
+    Conversation,
+    ConversationSummary,
+    QuickQuestion,
+    QuickQuestionCreate,
+)
 from app.modules.llm import LLM, get_llm
 from app.modules.policies.service import scope_for
 from app.shared.errors import ApiError
@@ -92,5 +99,30 @@ def get_conversation(conversation_id: str, user: CurrentUser, db: DbSession) -> 
 def delete_conversation(conversation_id: str, user: CurrentUser, db: DbSession) -> Response:
     if not conversations.delete_own(db, user, conversation_id):
         raise ApiError(404, "No conversation with that ID.")
+    db.commit()
+    return Response(status_code=204)
+
+
+# ---- Quick questions: saved and suggested (chat/quick_questions.py) --------------------------
+
+
+@router.get("/quick-questions", response_model=list[QuickQuestion])
+def list_quick_questions(user: CurrentUser, db: DbSession) -> list[QuickQuestion]:
+    return quick_questions.list_for(db, user)
+
+
+@router.post("/quick-questions", response_model=QuickQuestion, status_code=201)
+def save_quick_question(
+    body: QuickQuestionCreate, user: CurrentUser, db: DbSession
+) -> QuickQuestion:
+    saved = quick_questions.save(db, user, body.text)
+    db.commit()
+    return saved
+
+
+@router.delete("/quick-questions/{quick_question_id}", status_code=204)
+def delete_quick_question(quick_question_id: str, user: CurrentUser, db: DbSession) -> Response:
+    if not quick_questions.delete_own(db, user, quick_question_id):
+        raise ApiError(404, "No saved question with that ID.")
     db.commit()
     return Response(status_code=204)

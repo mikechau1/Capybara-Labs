@@ -73,3 +73,23 @@ class Message(BaseModel):
 
 class Conversation(ConversationSummary):
     messages: list[Message]
+
+
+MAX_QUICK_QUESTION_CHARS = 500  # the quick_questions.text check (migration 0011)
+
+
+class QuickQuestion(BaseModel):
+    id: str | None  # None for a suggestion, which can't be deleted
+    text: str
+    suggested: bool
+
+
+class QuickQuestionCreate(BaseModel):
+    text: str = Field(max_length=MAX_QUICK_QUESTION_CHARS)
+
+    @field_validator("text")
+    @classmethod
+    def _has_visible_text(cls, text: str) -> str:
+        if not visible(text):
+            raise ValueError("the question is empty")
+        return text

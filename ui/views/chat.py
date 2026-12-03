@@ -5,6 +5,7 @@ Layout and region owners:
     left        messages and question box    this file + components/answer.py   M3-08
     left        denial notice per answer     components/denial_notice.py        M3-08, M4-05
     right       sources for latest answer    components/sources_panel.py        M3-08
+    left        quick questions, save button components/quick_questions.py      M3-06
 
 The latest answer's citations link to the sources panel. Earlier answers list their own
 sources under them, so a number never points at another answer's sources. Questions are shown
@@ -20,6 +21,7 @@ from components.answer import render_answer
 from components.common import dev_label, show_api_error
 from components.conversation_list import answered_in, render_conversation_list
 from components.denial_notice import render_denial_notice
+from components.quick_questions import render_quick_questions, render_save_button
 from components.sources_panel import render_source, render_sources_panel
 from core import api_client
 
@@ -41,6 +43,7 @@ def render() -> None:
             reply = turn["response"]
             with st.chat_message("user"):
                 st.text(turn["question"])
+                render_save_button(turn["question"], key=f"save-question-{i}")
             with st.chat_message("assistant"):
                 render_answer(reply, link=latest)
                 if not latest and reply["sources"]:
@@ -49,7 +52,8 @@ def render() -> None:
                             render_source(source, key=f"turn{i}")
                 render_denial_notice(reply["denied"], turn["question"], f"turn{i}")
 
-        question = st.chat_input("Ask about any department")
+        quick = render_quick_questions()
+        question = st.chat_input("Ask about any department") or quick
         if question:
             body = {"question": question, "conversation_id": conversation_id}
             try:
