@@ -10,12 +10,17 @@ The chat pipeline (M3-05) calls these around each question:
 Rules:
 - A conversation belongs to one user. Anyone else's ID is "not found", never "forbidden", so an
   ID can't be probed.
-- Each conversation keeps the fingerprint of the scope it started under. When the user's scope
-  changes (a grant revoked, given or expired), every open conversation with the old fingerprint
-  is closed: hidden from the list, not returned, and not continued. Asking in it again starts a
-  new conversation, whose id the response carries. Closing happens whenever conversations are
-  listed, opened or continued, before anything is read. Before a question it is committed at
-  once, so its row locks aren't held through the model calls.
+- Each conversation keeps the scope it started under: its fingerprint and its pools. When the
+  user's scope changes:
+  - if it still holds every pool the conversation had (a grant given), the conversation is kept
+    and moved to the new scope: nothing in it came from data the user can no longer read, and
+    the demo's request, approve, re-ask loop stays in one conversation;
+  - otherwise (a grant revoked or expired, a new role) it is closed: hidden from the list, not
+    returned, and not continued. Asking in it again starts a new conversation, whose id the
+    response carries.
+  This happens whenever conversations are listed, opened or continued, before anything is
+  read. Before a question it is committed at once, so its row locks aren't held through the
+  model calls.
 - Two questions at once in one conversation (two tabs) both keep their turns: positions come
   from bumping `message_count` in the database, which makes the second wait for the first.
 - A question whose conversation was closed while it was being answered isn't added to it: its
@@ -66,7 +71,7 @@ def open_conversation(
     If that closed any conversation, the closing is committed here: the model calls come next,
     and the closed rows would stay locked through them, so the sidebar's list (which closes the
     same rows) would wait for the whole answer."""
-    if close_stale(db, principal, scope):
+    if close_stale(db, principal, scope):  # closed or moved some
         db.commit()
     if conversation_id is not None:
         row = _own(db, principal, conversation_id)
@@ -76,7 +81,10 @@ def open_conversation(
             return row
         # Closed (the user's access changed since): start afresh rather than continue.
     row = models.Conversation(
-        user_id=principal.user_id, title=_title(question), scope_fingerprint=scope.fingerprint
+        user_id=principal.user_id,
+        title=_title(question),
+        scope_fingerprint=scope.fingerprint,
+        scope_pools=pool_keys(scope),
     )
     db.add(row)
     db.flush()
@@ -125,6 +133,7 @@ def add_turn(
             user_id=conversation.user_id,
             title=_title(question),
             scope_fingerprint=conversation.scope_fingerprint,
+            scope_pools=conversation.scope_pools,
             message_count=2,
         )
         db.add(conversation)
@@ -198,20 +207,36 @@ def get_open(
     )
 
 
+def pool_keys(scope: Scope) -> list[str]:
+    """The scope's pools as stored on a conversation: sorted "department/type/sensitivity"."""
+    return sorted(
+        f"{p.department}/{p.source_type.value}/{p.sensitivity.value}" for p in scope.pools
+    )
+
+
 def close_stale(db: Session, principal: Principal, scope: Scope) -> int:
-    """Closes the caller's open conversations that started under a different scope; returns
-    how many it closed."""
-    result = db.execute(
-        update(models.Conversation)
+    """For the caller's open conversations that started under a different scope: keeps and
+    moves to `scope` those whose pools it still holds, and closes the rest. Returns how many
+    rows it changed, either way."""
+    current = pool_keys(scope)
+    have = set(current)
+    rows = db.scalars(
+        select(models.Conversation)
         .where(
             models.Conversation.user_id == principal.user_id,
             models.Conversation.closed_at.is_(None),
             models.Conversation.scope_fingerprint != scope.fingerprint,
         )
-        .values(closed_at=func.now())
-        .execution_options(synchronize_session="fetch")
-    )
-    return result.rowcount
+        .with_for_update()
+    ).all()
+    for row in rows:
+        if row.scope_pools is not None and set(row.scope_pools) <= have:
+            row.scope_fingerprint = scope.fingerprint
+            row.scope_pools = current
+        else:
+            row.closed_at = func.now()
+    db.flush()
+    return len(rows)
 
 
 def delete_own(db: Session, principal: Principal, conversation_id: str) -> bool:

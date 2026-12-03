@@ -361,12 +361,43 @@ def test_the_database_keeps_statuses_to_answers(company):
             )
 
 
-def test_a_new_grant_also_closes_the_conversation(company, api):
-    """Any change to the scope counts: an answer built without the grant would be incomplete,
-    and one built with it is no longer what the user saw."""
+def test_a_new_grant_keeps_the_conversation(company, api):
+    """Access that only grows closes nothing: every earlier answer came from pools the user can
+    still read. The demo's request, approve, re-ask loop happens in the same conversation."""
     conv = api.post(CHAT, json={"question": BOTH}, headers=as_user("eng.member")).json()[
         "conversation_id"
     ]
+    give_finance_docs_to_engineering(company)
+    company.commit()
+    listed = api.get(CONVERSATIONS, headers=as_user("eng.member")).json()
+    assert [c["id"] for c in listed] == [conv]
+    assert (
+        len(api.get(f"{CONVERSATIONS}/{conv}", headers=as_user("eng.member")).json()["messages"])
+        == 2
+    )
+    again = api.post(CHAT, json={"question": FINANCE_DOCS, "conversation_id": conv},
+                     headers=as_user("eng.member")).json()  # fmt: skip
+    assert again["conversation_id"] == conv  # continued, under the wider access
+
+
+def test_revoking_a_grant_given_mid_conversation_closes_it(company, api):
+    conv = api.post(CHAT, json={"question": BOTH}, headers=as_user("eng.member")).json()[
+        "conversation_id"
+    ]
+    grant = give_finance_docs_to_engineering(company)
+    company.commit()
+    api.post(CHAT, json={"question": FINANCE_DOCS, "conversation_id": conv},
+             headers=as_user("eng.member"))  # fmt: skip
+    revoke(company, grant)  # its answers may now hold Finance's internal docs
+    assert api.get(CONVERSATIONS, headers=as_user("eng.member")).json() == []
+    assert api.get(f"{CONVERSATIONS}/{conv}", headers=as_user("eng.member")).status_code == 404
+
+
+def test_a_conversation_from_before_pools_were_kept_closes_on_any_change(company, api):
+    conv = api.post(CHAT, json={"question": BOTH}, headers=as_user("eng.member")).json()[
+        "conversation_id"
+    ]
+    company.execute(update(models.Conversation).values(scope_pools=None))  # as before 0012
     give_finance_docs_to_engineering(company)
     company.commit()
     assert api.get(CONVERSATIONS, headers=as_user("eng.member")).json() == []
@@ -528,18 +559,37 @@ def test_two_questions_at_once_in_one_conversation_both_keep_their_turns(racer):
 
 def test_closing_old_conversations_holds_no_lock_while_the_model_works(racer):
     with Session(racer) as s:
-        conversations.open_conversation(s, RACER, BEFORE, None, "before the grant")
+        conversations.open_conversation(s, RACER, AFTER, None, "before the revoke")
         s.commit()
-    # A question after the user's scope changed closes the old conversation, then calls the
+    # A question after the user's scope shrank closes the old conversation, then calls the
     # model, with its transaction open until the answer is stored...
     asking = Session(racer)
-    conversations.open_conversation(asking, RACER, AFTER, None, "after the grant")
+    conversations.open_conversation(asking, RACER, BEFORE, None, "after the revoke")
     try:
         # ...meanwhile the sidebar lists conversations, which closes the same rows. It must not
         # wait for the answer (up to ~20 s with a real model).
         with Session(racer) as listing:
             listing.execute(text("SET LOCAL lock_timeout = '500ms'"))
-            assert conversations.list_open(listing, RACER, AFTER) == []
+            assert conversations.list_open(listing, RACER, BEFORE) == []
+            listing.commit()
+    finally:
+        asking.rollback()
+        asking.close()
+
+
+def test_widening_old_conversations_holds_no_lock_while_the_model_works(racer):
+    with Session(racer) as s:
+        conversations.open_conversation(s, RACER, BEFORE, None, "before the grant")
+        s.commit()
+    # A grant widens the scope: the old conversation is kept, moved to the new scope, and that
+    # is committed before the model is called.
+    asking = Session(racer)
+    conversations.open_conversation(asking, RACER, AFTER, None, "after the grant")
+    try:
+        with Session(racer) as listing:
+            listing.execute(text("SET LOCAL lock_timeout = '500ms'"))
+            listed = conversations.list_open(listing, RACER, AFTER)
+            assert [c.title for c in listed] == ["before the grant"]
             listing.commit()
     finally:
         asking.rollback()

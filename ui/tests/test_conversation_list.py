@@ -329,3 +329,33 @@ def test_switching_dev_user_clears_the_chat_without_saying_access_changed(monkey
     assert "Nightly at 02:00 UTC" not in _shown(at)  # Eli's answers leave the page
     assert CLOSED not in [c.value for c in at.sidebar.caption]  # and nothing says access changed
     assert at.session_state["chat_turns"] == []  # a new conversation starts
+
+
+def test_switching_back_to_a_dev_user_brings_back_their_chat(monkeypatch):
+    import streamlit as st
+
+    from core import config
+
+    def api(method, path, **kwargs):
+        user = st.session_state.get("dev_user", "eng.member")
+        if path == "/conversations":  # only Eli has a conversation, and it stays open
+            when = STORED["updated_at"]
+            return [{"id": "c1", "title": "c1", "updated_at": when}] if user == "eng.member" else []
+        if path == "/conversations/c1":
+            return STORED
+        if path == "/me":
+            return {**ME, "username": user}
+        raise ApiError(501, "Not implemented yet.")
+
+    monkeypatch.setattr(config, "AUTH_MODE", "dev")
+    monkeypatch.setattr(api_client, "_request", api)
+    at = AppTest.from_function(_logged_in_page).run()
+    at.sidebar.button(key="conv-c1").click().run()
+    at.sidebar.selectbox[0].select("fin.owner").run()  # e.g. to approve a request
+    assert "Nightly at 02:00 UTC" not in _shown(at)
+
+    at.sidebar.selectbox[0].select("eng.member").run()
+
+    assert not at.exception
+    assert "Nightly at 02:00 UTC" in _shown(at)  # Eli's chat is back as he left it
+    assert CLOSED not in [c.value for c in at.sidebar.caption]

@@ -26,11 +26,13 @@ DEV_USERNAMES = [
 def ensure_logged_in() -> None:
     """Stop the page until someone is logged in."""
     if config.AUTH_MODE == "dev":
+        # Whose chat the page holds, so a switch can put it aside (`_switch_chat`).
+        st.session_state.setdefault(_CHAT_OWNER, st.session_state.get("dev_user", DEV_USERNAMES[0]))
         st.sidebar.selectbox(
             "Dev login (AUTH_MODE=dev)",
             DEV_USERNAMES,
             key="dev_user",
-            on_change=_forget_previous_user,
+            on_change=_switch_chat,
         )
         return
     if _cookie_secret_is_placeholder():
@@ -60,14 +62,28 @@ _PER_USER_STATE = (
     "pending_question",
     "quick_notice",
 )
+_KEPT = ("conversation_id", "chat_turns")  # what comes back when switching back
 
 
-def _forget_previous_user() -> None:
-    """Dev login switched: the page starts clean for the new user. Otherwise the previous user's
-    open conversation is missing from the new user's list, and the page would say it was closed
-    because their access changed."""
+_CHAT_OWNER = "chat_owner"
+_PUT_ASIDE = "chats_put_aside"
+
+
+def _switch_chat() -> None:
+    """Dev login switched: put the previous user's chat aside and bring back the new user's, as
+    they left it (empty if they had none). Each user sees only their own: otherwise the previous
+    user's open conversation would be missing from the new user's list, and the page would say
+    it was closed because their access changed. A chat brought back whose conversation the API
+    has since closed (access lost) is cleared by the conversation list, with that notice."""
+    aside = st.session_state.setdefault(_PUT_ASIDE, {})
+    previous = st.session_state.get(_CHAT_OWNER)
+    if previous is not None:
+        aside[previous] = {k: st.session_state[k] for k in _KEPT if k in st.session_state}
     for key in _PER_USER_STATE:
         st.session_state.pop(key, None)
+    user = st.session_state.get("dev_user", DEV_USERNAMES[0])
+    st.session_state.update(aside.pop(user, {}))
+    st.session_state[_CHAT_OWNER] = user
 
 
 def _cookie_secret_is_placeholder() -> bool:

@@ -5,10 +5,13 @@
 - quick_questions: a user's saved questions, asked again with one click (chat/quick_questions.py)
 
 A conversation belongs to exactly one user and is only ever read by them. It stores the
-fingerprint of the user's scope (`Scope.fingerprint`, card M2-02) from when it started. If the
-user's scope changes (a grant revoked, given or expired, a new role), the conversation is
-closed (`closed_at`) and never shown or continued again: its answers were built from data the
-user may no longer read. A new conversation starts instead. Closed rows stay, for the audit trail.
+fingerprint of the user's scope (`Scope.fingerprint`, card M2-02) and its pools
+(`scope_pools`). When the user's scope changes and still holds every one of those pools (a grant
+given), the conversation is kept and moved to the new scope. When it lost any (a grant revoked
+or expired, a new role), the conversation is closed (`closed_at`) and never shown or continued
+again: its answers may come from data the user can no longer read. A new conversation starts
+instead. Closed rows stay, for the audit trail. A conversation from before `scope_pools` was
+kept (NULL) closes on any change, as all did then.
 
 `message_count` is bumped with every turn, which also bumps `updated_at` (the set_updated_at
 trigger only stamps rows that changed).
@@ -59,6 +62,8 @@ class Conversation(Timestamps, Base):
     user_id: Mapped[str] = mapped_column(String(255))
     title: Mapped[str] = mapped_column(String(200))  # the first question, cut to fit
     scope_fingerprint: Mapped[str] = mapped_column(String(64))
+    # The pools of that scope, as "department/source_type/sensitivity" (migration 0012).
+    scope_pools: Mapped[list[str] | None] = mapped_column(JSONB)
     message_count: Mapped[int] = mapped_column(Integer, server_default=sql("0"))
     closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
