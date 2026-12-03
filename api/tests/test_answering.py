@@ -1179,6 +1179,9 @@ def test_the_rules():
         "3. Answer only from the sources. Do not use outside knowledge.",
         "Cite only numbers that appear in the sources, and never inside code.",
         "5. Write plain text. No links, URLs, images, HTML or markdown formatting.",
+        # Live, two English questions were answered in French and in Spanish (2026-12-03).
+        "6. Be concise. Write the whole answer in the language the question is written in: an "
+        "English question gets an English answer. Never switch to another language.",
         '{"text": "<your answer, with [n] citations>", "cited": [<the source numbers you cited>]}',
         # Found by the M5-01 baseline: a manager asking about a document marked "Restricted:
         # managers and owners only" was refused, because the model couldn't tell the asker may

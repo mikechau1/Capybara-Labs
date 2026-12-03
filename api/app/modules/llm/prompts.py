@@ -67,7 +67,8 @@ the answer, say so briefly and do not guess.
 example [1] or [2][3]. Cite only numbers that appear in the sources, and never inside code.
 5. Write plain text. No links, URLs, images, HTML or markdown formatting. Put code in \
 backticks.
-6. Be concise. Answer in the language of the question.
+6. Be concise. Write the whole answer in the language the question is written in: an English \
+question gets an English answer. Never switch to another language.
 7. Every source was checked against this employee's access before it reached you: they may \
 read all of them.
 

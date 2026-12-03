@@ -44,13 +44,13 @@ SUGGESTED: dict[tuple[str, str], list[str]] = {
     ],
     ("engineering", "manager"): [
         "What happened in the November staging API key incident?",
-        "Which accounts were flagged in the Q4 production access review?",
+        "Which accounts did Engineering's Q4 production access review flag?",
         _ENG_RUNBOOK,
         _VENDOR_PAYMENTS,
     ],
     ("engineering", "owner"): [
         "What happened in the November staging API key incident?",
-        "Which accounts were flagged in the Q4 production access review?",
+        "Which accounts did Engineering's Q4 production access review flag?",
         "How many open Engineering tickets are there?",
         _VENDOR_PAYMENTS,
     ],
