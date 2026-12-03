@@ -44,7 +44,7 @@ SUGGESTED: dict[tuple[str, str], list[str]] = {
         "What does Engineering plan to ship in Q1 2027?",
         "How fast must on-call respond to a SEV1 incident?",
         "What's the public API rate limit?",
-        "Who approves purchases over 5,000 dollars?",
+        "What does the purchasing policy require over 5,000 dollars?",
     ],
     ("engineering", "manager"): [
         "What happened in the November staging API key incident?",
